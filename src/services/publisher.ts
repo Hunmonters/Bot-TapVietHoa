@@ -7,12 +7,18 @@ import {
   EmbedBuilder,
   SendableChannels,
 } from 'discord.js';
-import { config } from '../config.js';
+import { hexToColorInt } from '../config.js';
+import {
+  getDefaultPublisherGuildId,
+  getGuildSettings,
+  GuildSettings,
+} from './settingsStore.js';
 import { extractSteamAppId, fetchSteamGameInfo } from './steam.js';
 
 export const DEFAULT_TRANSLATOR_NAME = 'Tạp Việt Hóa';
 
 export interface NewTranslationPayload {
+  guildId?: string;
   steamInput?: string;
   gameName?: string;
   coverImageUrl?: string;
@@ -33,6 +39,7 @@ export interface UpdateGameItemInput {
 }
 
 export interface UpdateTranslationPayload {
+  guildId?: string;
   games: UpdateGameItemInput[];
   translator?: string;
   webUrl?: string;
@@ -44,6 +51,7 @@ export interface PublishResult {
   messageId: string;
   messageUrl: string;
   channelId: string;
+  guildId: string;
   gameNames: string[];
 }
 
@@ -57,14 +65,17 @@ function isHttpUrl(value: string | undefined): value is string {
   }
 }
 
-function buildLinkButtons(customWebUrl?: string): ActionRowBuilder<ButtonBuilder> {
-  const webTarget = isHttpUrl(customWebUrl) ? customWebUrl.trim() : config.libraryUrl;
+function buildLinkButtons(
+  settings: GuildSettings,
+  customWebUrl?: string,
+): ActionRowBuilder<ButtonBuilder> {
+  const webTarget = isHttpUrl(customWebUrl) ? customWebUrl.trim() : settings.libraryUrl;
 
   const launcherBtn = new ButtonBuilder()
     .setStyle(ButtonStyle.Link)
     .setLabel('Tải app Launcher cài đặt')
     .setEmoji('⬇️')
-    .setURL(config.launcherUrl);
+    .setURL(settings.launcherUrl);
 
   const webBtn = new ButtonBuilder()
     .setStyle(ButtonStyle.Link)
@@ -75,13 +86,26 @@ function buildLinkButtons(customWebUrl?: string): ActionRowBuilder<ButtonBuilder
   return new ActionRowBuilder<ButtonBuilder>().addComponents(launcherBtn, webBtn);
 }
 
+function resolveEffectiveGuildSettings(client: Client, explicitGuildId?: string): GuildSettings {
+  const fallbackFirstGuildId = client.guilds.cache.first()?.id;
+  const guildId = explicitGuildId?.trim() || getDefaultPublisherGuildId(fallbackFirstGuildId);
+  if (!guildId) {
+    throw new Error(
+      'Chưa chọn máy chủ Discord mặc định. Hãy mở Web Dashboard hoặc gõ /setup trong máy chủ của bạn.',
+    );
+  }
+  return getGuildSettings(guildId);
+}
+
 async function resolveTargetChannel(
   client: Client,
   channelId: string,
   label: string,
 ): Promise<SendableChannels> {
   if (!channelId) {
-    throw new Error(`Chưa cấu hình ID kênh cho ${label} trong file .env.`);
+    throw new Error(
+      `Máy chủ này chưa chọn kênh ${label}. Hãy chọn kênh trên trang Web Quản Trị hoặc dùng lệnh /setup ngay trong Discord.`,
+    );
   }
 
   const channel = await client.channels.fetch(channelId).catch(() => null);
@@ -92,17 +116,13 @@ async function resolveTargetChannel(
       channel.type !== ChannelType.GuildAnnouncement)
   ) {
     throw new Error(
-      `Không tìm thấy kênh văn bản/thông báo hợp lệ với ID "${channelId}" (${label}) hoặc Bot chưa có quyền truy cập kênh này.`,
+      `Không tìm thấy kênh hợp lệ (ID: ${channelId}) cho ${label} hoặc Bot thiếu quyền Xem kênh / Gửi tin nhắn.`,
     );
   }
 
   return channel;
 }
 
-/**
- * Tách 1 hoặc nhiều link Steam / App ID từ chuỗi bất kỳ (ngăn cách bởi khoảng trắng, dấu phẩy hoặc xuống dòng).
- * Tự động loại bỏ trùng lặp App ID và giới hạn tối đa 10 game/lần.
- */
 export function extractSteamInputsFromText(rawText: string): UpdateGameItemInput[] {
   const tokens = rawText
     .split(/[\r\n,\s]+/)
@@ -135,16 +155,13 @@ export function extractSteamInputsFromText(rawText: string): UpdateGameItemInput
   return items;
 }
 
-/**
- * Đăng thông báo Việt Hóa Mới (/new hoặc POST /api/publish/new)
- * Nhóm / Người dịch mặc định luôn là "Tạp Việt Hóa", kèm Build ID.
- */
 export async function publishNewTranslation(
   client: Client,
   payload: NewTranslationPayload,
 ): Promise<PublishResult> {
-  const channelId = payload.channelIdOverride || config.newTranslationChannelId;
-  const channel = await resolveTargetChannel(client, channelId, 'NEW_TRANSLATION_CHANNEL_ID');
+  const settings = resolveEffectiveGuildSettings(client, payload.guildId);
+  const channelId = payload.channelIdOverride || settings.newChannelId;
+  const channel = await resolveTargetChannel(client, channelId, 'Việt hóa mới (/new)');
 
   let resolvedName = payload.gameName?.trim() ?? '';
   let resolvedCover = payload.coverImageUrl?.trim() ?? '';
@@ -178,7 +195,7 @@ export async function publishNewTranslation(
   const translatorName = payload.translator?.trim() || DEFAULT_TRANSLATOR_NAME;
 
   const embed = new EmbedBuilder()
-    .setColor(config.newEmbedColor)
+    .setColor(hexToColorInt(settings.newEmbedColor, 0x2ecc71))
     .setTitle(`[Hoàn Thành] ${resolvedName} VIỆT HÓA`)
     .setDescription(descriptionLines.join('\n'))
     .setFooter({ text: `${translatorName} • Việt Hóa Mới` })
@@ -214,8 +231,8 @@ export async function publishNewTranslation(
     embed.setImage(resolvedCover);
   }
 
-  const pingEveryone = payload.pingEveryone ?? config.defaultPingEveryone;
-  const row = buildLinkButtons(payload.webUrl);
+  const pingEveryone = payload.pingEveryone ?? settings.pingEveryone;
+  const row = buildLinkButtons(settings, payload.webUrl);
 
   const sentMessage = await channel.send({
     content: pingEveryone ? '@everyone' : undefined,
@@ -228,14 +245,11 @@ export async function publishNewTranslation(
     messageId: sentMessage.id,
     messageUrl: sentMessage.url,
     channelId: sentMessage.channelId,
+    guildId: settings.guildId,
     gameNames: [resolvedName],
   };
 }
 
-/**
- * Đăng thông báo Cập Nhật Việt Hóa (/update hoặc POST /api/publish/update)
- * Chỉ cần truyền link Steam (1 hoặc tối đa 10 game), tự thông báo đã cập nhật cùng phiên bản mới nhất trên Steam + tag @everyone.
- */
 export async function publishUpdateTranslation(
   client: Client,
   payload: UpdateTranslationPayload,
@@ -248,11 +262,12 @@ export async function publishUpdateTranslation(
     throw new Error('Tối đa 10 game trong một lần đăng cập nhật.');
   }
 
-  const channelId = payload.channelIdOverride || config.updateTranslationChannelId;
+  const settings = resolveEffectiveGuildSettings(client, payload.guildId);
+  const channelId = payload.channelIdOverride || settings.updateChannelId || settings.newChannelId;
   const channel = await resolveTargetChannel(
     client,
     channelId,
-    'UPDATE_TRANSLATION_CHANNEL_ID',
+    'Cập nhật Việt hóa (/update)',
   );
 
   const resolvedGames = await Promise.all(
@@ -289,10 +304,11 @@ export async function publishUpdateTranslation(
 
   const translatorName = payload.translator?.trim() || DEFAULT_TRANSLATOR_NAME;
   const isMulti = resolvedGames.length > 1;
+  const colorInt = hexToColorInt(settings.updateEmbedColor, 0x3b82f6);
 
   const embeds = resolvedGames.map((game, index) => {
     const embed = new EmbedBuilder()
-      .setColor(config.updateEmbedColor)
+      .setColor(colorInt)
       .setTitle(`[Cập Nhật] ${game.name} VIỆT HÓA`)
       .setDescription(
         '• Đã cập nhật bản Việt hóa tương thích với phiên bản mới nhất trên Steam! 🔄\n• Các bạn mở **Tạp Việt Hóa Launcher** để cập nhật và trải nghiệm nhé!',
@@ -335,9 +351,8 @@ export async function publishUpdateTranslation(
     return embed;
   });
 
-  // Lệnh /update luôn mặc định tag @everyone theo yêu cầu
-  const pingEveryone = payload.pingEveryone ?? true;
-  const row = buildLinkButtons(payload.webUrl);
+  const pingEveryone = payload.pingEveryone ?? settings.pingEveryone;
+  const row = buildLinkButtons(settings, payload.webUrl);
 
   const sentMessage = await channel.send({
     content: pingEveryone ? '@everyone' : undefined,
@@ -350,6 +365,7 @@ export async function publishUpdateTranslation(
     messageId: sentMessage.id,
     messageUrl: sentMessage.url,
     channelId: sentMessage.channelId,
+    guildId: settings.guildId,
     gameNames: resolvedGames.map((g) => g.name),
   };
 }

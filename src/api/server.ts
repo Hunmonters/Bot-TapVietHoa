@@ -1,13 +1,29 @@
 import crypto from 'node:crypto';
 import http, { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { Client } from 'discord.js';
+import { ChannelType, Client } from 'discord.js';
 import { config } from '../config.js';
+import {
+  buildBotInviteUrl,
+  DashboardSession,
+  getSessionFromRequest,
+  handleDiscordLoginRedirect,
+  handleDiscordOAuthCallback,
+  handleLogout,
+} from './auth.js';
 import {
   extractSteamInputsFromText,
   publishNewTranslation,
   publishUpdateTranslation,
   UpdateGameItemInput,
 } from '../services/publisher.js';
+import {
+  getDefaultPublisherGuildId,
+  getGuildIncidents,
+  getGuildSettings,
+  GuildSettings,
+  updateGuildSettings,
+} from '../services/settingsStore.js';
+import { renderDashboardHtml } from '../web/dashboardHtml.js';
 
 const MAX_BODY_BYTES = 1_048_576; // 1 MB
 
@@ -15,9 +31,20 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   const payload = JSON.stringify(data, null, 2);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(payload),
   });
   res.end(payload);
+}
+
+function sendHtml(res: ServerResponse, statusCode: number, html: string): void {
+  const buf = Buffer.from(html, 'utf8');
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'Content-Length': buf.length,
+  });
+  res.end(buf);
 }
 
 function extractApiKey(req: IncomingMessage): string {
@@ -34,7 +61,7 @@ function extractApiKey(req: IncomingMessage): string {
   return '';
 }
 
-function isAuthorized(req: IncomingMessage): { ok: boolean; error?: string } {
+function isPublisherAuthorized(req: IncomingMessage): { ok: boolean; error?: string } {
   const expected = config.publisherApiKey;
   if (!expected || expected === 'thay_doi_chuoi_bi_mat_nay_truoc_khi_chay') {
     return {
@@ -103,15 +130,31 @@ function asOptionalBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
-export function startPublisherApiServer(client: Client): Server {
+function userCanManageGuild(
+  session: DashboardSession,
+  client: Client | null,
+  guildId: string,
+): boolean {
+  if (session.adminGuilds.some((g) => g.id === guildId)) {
+    return true;
+  }
+  const cachedGuild = client?.guilds.cache.get(guildId);
+  if (cachedGuild && cachedGuild.ownerId === session.user.id) {
+    return true;
+  }
+  return false;
+}
+
+export function startPublisherApiServer(getClient: () => Client | null): Server {
   const server = http.createServer(async (req, res) => {
     const method = req.method || 'GET';
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const client = getClient();
 
-    // 1. Health check cho UptimeRobot (GET/HEAD / hoặc /api/health) & Team102_Publisher.exe
+    // 1. Health check cho UptimeRobot (HEAD /, GET/HEAD /api/health)
     if (
-      (method === 'GET' || method === 'HEAD') &&
-      (url.pathname === '/' || url.pathname === '/api/health')
+      (method === 'HEAD' && (url.pathname === '/' || url.pathname === '/api/health')) ||
+      (method === 'GET' && url.pathname === '/api/health')
     ) {
       if (method === 'HEAD') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -120,20 +163,238 @@ export function startPublisherApiServer(client: Client): Server {
       }
       sendJson(res, 200, {
         ok: true,
-        botReady: client.isReady(),
-        botTag: client.user?.tag ?? null,
+        botReady: Boolean(client?.isReady()),
+        botTag: client?.user?.tag ?? null,
       });
       return;
     }
 
-    // Các endpoint đăng bài yêu cầu xác thực API Key
-    const authResult = isAuthorized(req);
+    // 2. Trang giao diện Web Quản Trị tại đường dẫn gốc GET /
+    if (method === 'GET' && url.pathname === '/') {
+      sendHtml(res, 200, renderDashboardHtml());
+      return;
+    }
+
+    // 3. Luồng Đăng nhập Discord OAuth2
+    if (method === 'GET' && url.pathname === '/auth/discord') {
+      handleDiscordLoginRedirect(req, res);
+      return;
+    }
+
+    if (method === 'GET' && url.pathname === '/auth/discord/callback') {
+      await handleDiscordOAuthCallback(req, res, url);
+      return;
+    }
+
+    if ((method === 'GET' || method === 'POST') && url.pathname === '/auth/logout') {
+      handleLogout(req, res);
+      return;
+    }
+
+    // 4. Các API của Bảng Điều Khiển Web (/api/dashboard/*)
+    if (url.pathname === '/api/dashboard/me' && method === 'GET') {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 200, { authenticated: false });
+        return;
+      }
+
+      const defaultPubId = getDefaultPublisherGuildId(client?.guilds.cache.first()?.id);
+      const mergedMap = new Map(
+        session.adminGuilds.map((g) => [
+          g.id,
+          {
+            id: g.id,
+            name: g.name,
+            iconUrl: g.iconUrl,
+            owner: g.owner,
+            botJoined: Boolean(client?.guilds.cache.has(g.id)),
+            inviteUrl: buildBotInviteUrl(g.id),
+          },
+        ]),
+      );
+
+      // Bổ sung máy chủ Bot đang tham gia mà user là Chủ sở hữu (phòng trường hợp vừa tạo server mới)
+      if (client?.isReady()) {
+        for (const g of client.guilds.cache.values()) {
+          if (g.ownerId === session.user.id && !mergedMap.has(g.id)) {
+            mergedMap.set(g.id, {
+              id: g.id,
+              name: g.name,
+              iconUrl: g.iconURL({ size: 128 }),
+              owner: true,
+              botJoined: true,
+              inviteUrl: buildBotInviteUrl(g.id),
+            });
+          }
+        }
+      }
+
+      const guilds = Array.from(mergedMap.values()).sort((a, b) => {
+        if (a.botJoined !== b.botJoined) return a.botJoined ? -1 : 1;
+        if ((a.id === defaultPubId) !== (b.id === defaultPubId)) {
+          return a.id === defaultPubId ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, 'vi');
+      });
+
+      sendJson(res, 200, {
+        authenticated: true,
+        botReady: Boolean(client?.isReady()),
+        botTag: client?.user?.tag ?? null,
+        defaultPublisherGuildId: defaultPubId,
+        user: session.user,
+        guilds,
+      });
+      return;
+    }
+
+    const guildMatch = url.pathname.match(
+      /^\/api\/dashboard\/guilds\/(\d{15,22})(?:\/(publish))?$/,
+    );
+    if (guildMatch) {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { ok: false, error: 'Phiên đăng nhập đã hết hạn.' });
+        return;
+      }
+
+      const targetGuildId = guildMatch[1];
+      const subAction = guildMatch[2];
+
+      if (!userCanManageGuild(session, client, targetGuildId)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Bạn không có quyền Quản lý máy chủ này.',
+        });
+        return;
+      }
+
+      if (!client?.isReady()) {
+        sendJson(res, 503, { ok: false, error: 'Bot đang khởi động, vui lòng thử lại.' });
+        return;
+      }
+
+      const guild = client.guilds.cache.get(targetGuildId);
+      if (!guild) {
+        sendJson(res, 404, {
+          ok: false,
+          error: 'Bot chưa được mời vào máy chủ này.',
+        });
+        return;
+      }
+
+      // GET /api/dashboard/guilds/:guildId -> Đọc danh sách kênh, vai trò, cấu hình nóng & lịch sử chặn spam
+      if (!subAction && method === 'GET') {
+        await guild.channels.fetch().catch(() => null);
+        await guild.roles.fetch().catch(() => null);
+
+        const channels = guild.channels.cache
+          .filter(
+            (c) =>
+              c.type === ChannelType.GuildText ||
+              c.type === ChannelType.GuildAnnouncement,
+          )
+          .sort((a, b) => a.rawPosition - b.rawPosition)
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            type: c.type,
+          }));
+
+        const roles = guild.roles.cache
+          .filter((r) => !r.managed && r.id !== guild.id)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({
+            id: r.id,
+            name: r.name,
+          }));
+
+        const settings = getGuildSettings(targetGuildId);
+        const defaultPubId = getDefaultPublisherGuildId(client.guilds.cache.first()?.id);
+
+        sendJson(res, 200, {
+          ok: true,
+          guild: {
+            id: guild.id,
+            name: guild.name,
+            iconUrl: guild.iconURL({ size: 128 }),
+          },
+          channels,
+          roles,
+          settings,
+          isDefaultPublisher: defaultPubId === targetGuildId,
+          incidents: getGuildIncidents(targetGuildId),
+        });
+        return;
+      }
+
+      // PUT /api/dashboard/guilds/:guildId -> Lưu nóng cấu hình ngay lập tức
+      if (!subAction && method === 'PUT') {
+        try {
+          const body = await readJsonBody(req);
+          const rawSettings =
+            body.settings && typeof body.settings === 'object'
+              ? (body.settings as Partial<GuildSettings>)
+              : {};
+          const makeDefault = asOptionalBoolean(body.makeDefaultPublisher);
+
+          const updated = updateGuildSettings(targetGuildId, rawSettings, makeDefault);
+          const defaultPubId = getDefaultPublisherGuildId(client.guilds.cache.first()?.id);
+
+          sendJson(res, 200, {
+            ok: true,
+            settings: updated,
+            isDefaultPublisher: defaultPubId === targetGuildId,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi cập nhật cấu hình';
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+        return;
+      }
+
+      // POST /api/dashboard/guilds/:guildId/publish -> Đăng thủ công trực tiếp từ Web Dashboard
+      if (subAction === 'publish' && method === 'POST') {
+        try {
+          const body = await readJsonBody(req);
+          const pubType = asOptionalString(body.type) || 'new';
+          const steamRaw = asOptionalString(body.steam) || '';
+
+          if (pubType === 'update') {
+            const games = extractSteamInputsFromText(steamRaw);
+            const result = await publishUpdateTranslation(client, {
+              guildId: targetGuildId,
+              games,
+            });
+            sendJson(res, 200, { ok: true, ...result });
+            return;
+          }
+
+          const result = await publishNewTranslation(client, {
+            guildId: targetGuildId,
+            steamInput: steamRaw,
+            buildId: asOptionalString(body.buildId),
+            version: asOptionalString(body.version),
+            notes: asOptionalString(body.notes),
+          });
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi đăng bản tin';
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+        return;
+      }
+    }
+
+    // 5. Các endpoint dành riêng cho phần mềm Team102_Publisher.exe (xác thực qua x-api-key)
+    const authResult = isPublisherAuthorized(req);
     if (!authResult.ok) {
       sendJson(res, 401, { ok: false, error: authResult.error });
       return;
     }
 
-    if (!client.isReady()) {
+    if (!client?.isReady()) {
       sendJson(res, 503, {
         ok: false,
         error: 'Bot Discord đang khởi động, vui lòng thử lại sau vài giây.',
@@ -142,7 +403,6 @@ export function startPublisherApiServer(client: Client): Server {
     }
 
     try {
-      // 2. Đăng Việt Hóa Mới từ Team102_Publisher.exe
       if (method === 'POST' && url.pathname === '/api/publish/new') {
         const body = await readJsonBody(req);
         const steamInput =
@@ -151,6 +411,7 @@ export function startPublisherApiServer(client: Client): Server {
           asOptionalString(body.steam);
 
         const result = await publishNewTranslation(client, {
+          guildId: asOptionalString(body.guildId),
           steamInput,
           gameName: asOptionalString(body.gameName),
           coverImageUrl: asOptionalString(body.coverImageUrl),
@@ -167,7 +428,6 @@ export function startPublisherApiServer(client: Client): Server {
         return;
       }
 
-      // 3. Đăng Cập Nhật Việt Hóa (1 hoặc tối đa 10 game) từ Team102_Publisher.exe
       if (method === 'POST' && url.pathname === '/api/publish/update') {
         const body = await readJsonBody(req);
         let games: UpdateGameItemInput[] = [];
@@ -207,10 +467,11 @@ export function startPublisherApiServer(client: Client): Server {
         }
 
         const result = await publishUpdateTranslation(client, {
+          guildId: asOptionalString(body.guildId),
           games,
           translator: asOptionalString(body.translator),
           webUrl: asOptionalString(body.webUrl),
-          pingEveryone: asOptionalBoolean(body.pingEveryone) ?? true,
+          pingEveryone: asOptionalBoolean(body.pingEveryone),
           channelIdOverride: asOptionalString(body.channelId),
         });
 
@@ -231,16 +492,16 @@ export function startPublisherApiServer(client: Client): Server {
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
       console.warn(
-        `⚠️ [Publisher API] Cổng ${config.apiHost}:${config.apiPort} đang được sử dụng bởi tiến trình khác. Bot Discord vẫn hoạt động bình thường (hãy tắt cửa sổ Bot cũ nếu muốn dùng cổng API này).`,
+        `⚠️ [Web & API] Cổng ${config.apiHost}:${config.apiPort} đang được sử dụng bởi tiến trình khác.`,
       );
       return;
     }
-    console.error('❌ [Publisher API] Lỗi máy chủ HTTP:', err);
+    console.error('❌ [Web & API] Lỗi máy chủ HTTP:', err);
   });
 
   server.listen(config.apiPort, config.apiHost, () => {
     console.log(
-      `🌐 [Publisher API] Đang lắng nghe tại http://${config.apiHost}:${config.apiPort} (sẵn sàng kết nối Team102_Publisher.exe)`,
+      `🌐 [Web Dashboard & API] Đang hoạt động tại http://${config.apiHost}:${config.apiPort}`,
     );
   });
 

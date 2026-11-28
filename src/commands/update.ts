@@ -59,6 +59,7 @@ export async function executeUpdateCommand(
     try {
       const games = extractSteamInputsFromText(steamDirect);
       const result = await publishUpdateTranslation(interaction.client, {
+        guildId: interaction.guildId ?? undefined,
         games,
         pingEveryone: true,
       });
@@ -113,6 +114,7 @@ export async function handleUpdateModalSubmit(
     const games = extractSteamInputsFromText(gamesRaw);
 
     const result = await publishUpdateTranslation(interaction.client, {
+      guildId: interaction.guildId ?? undefined,
       games,
       pingEveryone: true,
     });

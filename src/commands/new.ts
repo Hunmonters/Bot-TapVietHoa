@@ -204,6 +204,7 @@ export async function handleNewModalSubmit(
     const webUrl = interaction.fields.getTextInputValue('web_url').trim();
 
     const result = await publishNewTranslation(interaction.client, {
+      guildId: interaction.guildId ?? undefined,
       steamInput: session.isSteamLink ? session.steamOrName : undefined,
       gameName: nameOverride || (!session.isSteamLink ? session.steamOrName : undefined),
       coverImageUrl: session.attachmentUrl,

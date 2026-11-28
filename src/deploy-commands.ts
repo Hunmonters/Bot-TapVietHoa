@@ -2,23 +2,30 @@ import { REST, Routes } from 'discord.js';
 import { config, validateBotEnv } from './config.js';
 import { newCommandData } from './commands/new.js';
 import { updateCommandData } from './commands/update.js';
+import { setupCommandData } from './commands/setup.js';
 
 async function deployCommands(): Promise<void> {
   validateBotEnv();
 
-  const commands = [newCommandData.toJSON(), updateCommandData.toJSON()];
+  const commands = [
+    newCommandData.toJSON(),
+    updateCommandData.toJSON(),
+    setupCommandData.toJSON(),
+  ];
   const rest = new REST({ version: '10' }).setToken(config.discordToken);
 
-  console.log(
-    `⏳ Đang đăng ký ${commands.length} lệnh Slash (/new, /update) lên Server ID: ${config.guildId}...`,
-  );
+  if (config.guildId) {
+    console.log(`⏳ Đang đăng ký ${commands.length} lệnh lên máy chủ ID: ${config.guildId}...`);
+    await rest.put(
+      Routes.applicationGuildCommands(config.clientId, config.guildId),
+      { body: commands },
+    );
+  } else {
+    console.log(`⏳ Đang đăng ký ${commands.length} lệnh toàn cục (Global)...`);
+    await rest.put(Routes.applicationCommands(config.clientId), { body: commands });
+  }
 
-  await rest.put(
-    Routes.applicationGuildCommands(config.clientId, config.guildId),
-    { body: commands },
-  );
-
-  console.log('✅ Đăng ký lệnh Slash thành công! Bạn có thể dùng ngay /new và /update trên Discord.');
+  console.log('✅ Đăng ký lệnh Slash (/new, /update, /setup) thành công!');
 }
 
 deployCommands().catch((error) => {

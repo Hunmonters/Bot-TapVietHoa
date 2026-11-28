@@ -2,21 +2,28 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-function parseHexColor(hex: string | undefined, fallback: number): number {
+function parseHexColorString(hex: string | undefined, fallback: string): string {
+  if (!hex) return fallback;
+  const cleaned = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return `#${cleaned.toUpperCase()}`;
+  }
+  return fallback;
+}
+
+export function hexToColorInt(hex: string | undefined, fallback: number): number {
   if (!hex) return fallback;
   const cleaned = hex.trim().replace(/^#/, '');
   const parsed = Number.parseInt(cleaned, 16);
   return Number.isNaN(parsed) ? fallback : parsed;
 }
 
-function parseIdSet(raw: string | undefined): Set<string> {
-  if (!raw) return new Set();
-  return new Set(
-    raw
-      .split(',')
-      .map((id) => id.trim())
-      .filter(Boolean),
-  );
+function parseIdArray(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
 }
 
 function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
@@ -33,7 +40,10 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 export const config = {
   discordToken: process.env.DISCORD_TOKEN?.trim() ?? '',
   clientId: process.env.CLIENT_ID?.trim() ?? '',
+  clientSecret: process.env.CLIENT_SECRET?.trim() ?? '',
   guildId: process.env.GUILD_ID?.trim() ?? '',
+
+  dashboardBaseUrl: process.env.DASHBOARD_BASE_URL?.trim().replace(/\/+$/, '') ?? '',
 
   newTranslationChannelId: process.env.NEW_TRANSLATION_CHANNEL_ID?.trim() ?? '',
   updateTranslationChannelId: process.env.UPDATE_TRANSLATION_CHANNEL_ID?.trim() ?? '',
@@ -45,13 +55,13 @@ export const config = {
     process.env.LIBRARY_URL?.trim() || 'https://www.tapviethoa.online/library',
 
   defaultPingEveryone: parseBoolean(process.env.DEFAULT_PING_EVERYONE, true),
-  newEmbedColor: parseHexColor(process.env.NEW_EMBED_COLOR, 0x2ecc71),
-  updateEmbedColor: parseHexColor(process.env.UPDATE_EMBED_COLOR, 0x3b82f6),
+  newEmbedColorHex: parseHexColorString(process.env.NEW_EMBED_COLOR, '#2ECC71'),
+  updateEmbedColorHex: parseHexColorString(process.env.UPDATE_EMBED_COLOR, '#3B82F6'),
 
   spamChannelThreshold: parsePositiveInt(process.env.SPAM_CHANNEL_THRESHOLD, 3),
   spamTimeWindowSeconds: parsePositiveInt(process.env.SPAM_TIME_WINDOW_SECONDS, 15),
-  spamExemptRoleIds: parseIdSet(process.env.SPAM_EXEMPT_ROLE_IDS),
-  spamExemptChannelIds: parseIdSet(process.env.SPAM_EXEMPT_CHANNEL_IDS),
+  spamExemptRoleIds: parseIdArray(process.env.SPAM_EXEMPT_ROLE_IDS),
+  spamExemptChannelIds: parseIdArray(process.env.SPAM_EXEMPT_CHANNEL_IDS),
 
   enablePublisherApi: parseBoolean(process.env.ENABLE_PUBLISHER_API, true),
   apiHost: process.env.PORT
@@ -59,17 +69,27 @@ export const config = {
     : process.env.API_HOST?.trim() || '127.0.0.1',
   apiPort: parsePositiveInt(process.env.PORT || process.env.API_PORT, 3102),
   publisherApiKey: process.env.PUBLISHER_API_KEY?.trim() ?? '',
+  sessionSecret:
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.PUBLISHER_API_KEY?.trim() ||
+    process.env.DISCORD_TOKEN?.trim() ||
+    'tapviethoa-default-secret',
+
+  // Cloudflare R2 (tùy chọn — dùng để lưu vĩnh viễn cấu hình Web Dashboard khi chạy trên Render Free)
+  r2AccountId: process.env.R2_ACCOUNT_ID?.trim() ?? '',
+  r2AccessKey: process.env.R2_ACCESS_KEY?.trim() ?? '',
+  r2SecretKey: process.env.R2_SECRET_KEY?.trim() ?? '',
+  r2Bucket: process.env.R2_BUCKET?.trim() ?? '',
 };
 
 export function validateBotEnv(): void {
   const missing: string[] = [];
   if (!config.discordToken) missing.push('DISCORD_TOKEN');
   if (!config.clientId) missing.push('CLIENT_ID');
-  if (!config.guildId) missing.push('GUILD_ID');
 
   if (missing.length > 0) {
     throw new Error(
-      `Thiếu biến môi trường bắt buộc trong file .env: ${missing.join(', ')}. Hãy copy .env.example thành .env và điền đầy đủ thông tin.`,
+      `Thiếu biến môi trường bắt buộc trong file .env: ${missing.join(', ')}.`,
     );
   }
 }

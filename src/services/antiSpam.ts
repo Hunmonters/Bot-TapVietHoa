@@ -4,7 +4,11 @@ import {
   Message,
   PermissionFlagsBits,
 } from 'discord.js';
-import { config } from '../config.js';
+import {
+  getGuildSettings,
+  GuildSettings,
+  recordSpamIncident,
+} from './settingsStore.js';
 
 interface TrackedMessage {
   messageId: string;
@@ -23,11 +27,12 @@ interface ActiveIncident {
 const userHistory = new Map<string, TrackedMessage[]>();
 const activeIncidents = new Map<string, ActiveIncident>();
 
-// Tự động dọn dẹp bộ nhớ mỗi 60 giây để tránh rò rỉ RAM khi bot chạy dài ngày
 setInterval(() => {
-  const cutoff = Date.now() - config.spamTimeWindowSeconds * 1000;
+  const now = Date.now();
   for (const [key, list] of userHistory.entries()) {
-    const filtered = list.filter((item) => item.timestamp > cutoff);
+    const guildId = key.split(':')[0] || '';
+    const windowMs = getGuildSettings(guildId).spamTimeWindowSeconds * 1000;
+    const filtered = list.filter((item) => now - item.timestamp <= windowMs);
     if (filtered.length === 0) {
       userHistory.delete(key);
     } else {
@@ -36,10 +41,10 @@ setInterval(() => {
   }
 }, 60_000).unref();
 
-function isMemberExempt(message: Message<true>): boolean {
+function isMemberExempt(message: Message<true>, settings: GuildSettings): boolean {
   if (message.author.bot || message.webhookId) return true;
   if (message.guild.ownerId === message.author.id) return true;
-  if (config.spamExemptChannelIds.has(message.channelId)) return true;
+  if (settings.spamExemptChannelIds.includes(message.channelId)) return true;
 
   const member = message.member;
   if (!member) return false;
@@ -52,7 +57,7 @@ function isMemberExempt(message: Message<true>): boolean {
     return true;
   }
 
-  for (const roleId of config.spamExemptRoleIds) {
+  for (const roleId of settings.spamExemptRoleIds) {
     if (member.roles.cache.has(roleId)) {
       return true;
     }
@@ -67,12 +72,14 @@ function sanitizeForCodeBlock(text: string): string {
 
 export async function handleAntiSpamMessage(message: Message): Promise<void> {
   if (!message.inGuild()) return;
-  if (isMemberExempt(message)) return;
+
+  const settings = getGuildSettings(message.guildId);
+  if (!settings.antiSpamEnabled) return;
+  if (isMemberExempt(message, settings)) return;
 
   const key = `${message.guildId}:${message.author.id}`;
   const existingIncident = activeIncidents.get(key);
 
-  // Nếu tài khoản này đang trong quá trình xử lý spam, xóa ngay lập tức mọi tin nhắn rải thêm
   if (existingIncident) {
     existingIncident.extraDetected += 1;
     existingIncident.channels.add(message.channelId);
@@ -87,7 +94,7 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
   }
 
   const now = Date.now();
-  const windowMs = config.spamTimeWindowSeconds * 1000;
+  const windowMs = settings.spamTimeWindowSeconds * 1000;
   const recent = (userHistory.get(key) ?? []).filter(
     (entry) => now - entry.timestamp <= windowMs,
   );
@@ -103,11 +110,10 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
   userHistory.set(key, recent);
 
   const uniqueChannels = new Set(recent.map((r) => r.channelId));
-  if (uniqueChannels.size < config.spamChannelThreshold) {
+  if (uniqueChannels.size < settings.spamChannelThreshold) {
     return;
   }
 
-  // Đạt ngưỡng phát hiện spam đa kênh cùng lúc -> Khóa tài khoản để xử lý duy nhất 1 lần
   const incident: ActiveIncident = {
     extraDeleted: 0,
     extraDetected: 0,
@@ -117,7 +123,6 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
   userHistory.delete(key);
 
   try {
-    // 1. Xóa toàn bộ tin nhắn spam đã ghi nhận trên tất cả các kênh
     const deleteResults = await Promise.all(
       recent.map(async (item) => {
         try {
@@ -135,30 +140,28 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
 
     const initialDeletedCount = deleteResults.filter(Boolean).length;
 
-    // 2. Gửi DM cảnh báo cho chủ tài khoản TRƯỚC khi Kick (sau khi Kick sẽ không gửi DM được nữa)
     let dmSent = false;
     try {
       await message.author.send({
         content:
-          `⚠️ **Cảnh báo bảo mật từ server ${message.guild.name}**\n` +
-          `Hệ thống tự động vừa **Kick** tài khoản của bạn vì phát hiện dấu hiệu **bị hack và rải tin nhắn spam/quảng cáo vào nhiều kênh cùng lúc**.\n` +
-          `👉 Vui lòng **đổi mật khẩu Discord**, bật **bảo mật 2 lớp (2FA)** và kiểm tra mục **Authorized Apps / Devices** trước khi tham gia lại server nhé!`,
+          `⚠️ **Cảnh báo bảo mật từ máy chủ ${message.guild.name}**\n` +
+          `Hệ thống tự động vừa **Kick** tài khoản của bạn vì phát hiện dấu hiệu **bị chiếm quyền và rải tin nhắn spam/quảng cáo vào nhiều kênh cùng lúc**.\n` +
+          `👉 Vui lòng **đổi mật khẩu Discord**, bật **bảo mật 2 lớp (2FA)** và kiểm tra mục **Authorized Apps / Devices** trước khi tham gia lại máy chủ nhé!`,
       });
       dmSent = true;
     } catch {
       dmSent = false;
     }
 
-    // 3. Thực hiện Kick tài khoản khỏi server
     let kickSuccess = false;
     let kickErrorReason = '';
     try {
       if (message.member && !message.member.kickable) {
-        kickErrorReason = 'Role của Bot thấp hơn Role của người dùng này';
+        kickErrorReason = 'Vai trò của Bot thấp hơn vai trò của người dùng này';
       } else {
         await message.guild.members.kick(
           message.author.id,
-          `Tự động Kick: Spam cùng lúc vào ${incident.channels.size} kênh trong ${config.spamTimeWindowSeconds}s (nghi vấn nick bị hack)`,
+          `Tự động Kick: Spam cùng lúc vào ${incident.channels.size} kênh trong ${settings.spamTimeWindowSeconds}s (nghi vấn tài khoản bị hack)`,
         );
         kickSuccess = true;
       }
@@ -166,14 +169,24 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
       kickErrorReason = err instanceof Error ? err.message : 'Không đủ quyền Kick Members';
     }
 
-    // Chờ ngắn 500ms để gom nốt số liệu các tin nhắn rải trễ vừa bị chặn ở đầu hàm
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     const totalDetected = recent.length + incident.extraDetected;
     const totalDeleted = initialDeletedCount + incident.extraDeleted;
 
-    // 4. Gửi báo cáo chi tiết về kênh chỉ định ⛔báo-cáo-report (MOD_LOG_CHANNEL_ID)
-    await sendModLogReport(message, {
+    recordSpamIncident({
+      guildId: message.guildId,
+      userTag: message.author.tag,
+      userId: message.author.id,
+      channelCount: incident.channels.size,
+      windowSeconds: settings.spamTimeWindowSeconds,
+      deletedCount: totalDeleted,
+      detectedCount: totalDetected,
+      kickSuccess,
+      dmSent,
+    });
+
+    await sendModLogReport(message, settings, {
       channels: Array.from(incident.channels),
       totalDetected,
       totalDeleted,
@@ -183,7 +196,6 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
       dmSent,
     });
   } finally {
-    // Giữ khóa chống lặp trong 15 giây phòng trường hợp bot spam vẫn cố gửi request tồn đọng
     setTimeout(() => {
       activeIncidents.delete(key);
     }, 15_000).unref();
@@ -192,6 +204,7 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
 
 async function sendModLogReport(
   triggerMessage: Message<true>,
+  settings: GuildSettings,
   details: {
     channels: string[];
     totalDetected: number;
@@ -202,11 +215,11 @@ async function sendModLogReport(
     dmSent: boolean;
   },
 ): Promise<void> {
-  if (!config.modLogChannelId) return;
+  if (!settings.modLogChannelId) return;
 
   try {
     const logChannel = await triggerMessage.client.channels
-      .fetch(config.modLogChannelId)
+      .fetch(settings.modLogChannelId)
       .catch(() => null);
 
     if (
@@ -215,9 +228,6 @@ async function sendModLogReport(
       (logChannel.type !== ChannelType.GuildText &&
         logChannel.type !== ChannelType.GuildAnnouncement)
     ) {
-      console.warn(
-        `[AntiSpam] Không tìm thấy hoặc không gửi được vào kênh báo cáo ID: ${config.modLogChannelId}`,
-      );
       return;
     }
 
@@ -238,10 +248,10 @@ async function sendModLogReport(
     const sampleDisplay =
       sampleLines.length > 0
         ? `\`\`\`text\n${sampleLines.join('\n').slice(0, 900)}\n\`\`\``
-        : '_Tin nhắn trống / Sticker / Embed_';
+        : '_Tin nhắn trống / Sticker / Ảnh (bật Message Content Intent để xem chữ mẫu)_';
 
     const kickStatusText = details.kickSuccess
-      ? '✅ **Đã Kick khỏi server**'
+      ? '✅ **Đã Kick khỏi máy chủ**'
       : `⚠️ **Chưa Kick được** (${details.kickErrorReason || 'Kiểm tra quyền Bot'})`;
 
     const dmStatusText = details.dmSent
@@ -264,7 +274,7 @@ async function sendModLogReport(
           inline: true,
         },
         {
-          name: `📡 Kênh bị rải spam (${details.channels.length} kênh / ${config.spamTimeWindowSeconds}s)`,
+          name: `📡 Kênh bị rải spam (${details.channels.length} kênh / ${settings.spamTimeWindowSeconds}s)`,
           value: channelMentions.slice(0, 1024) || '_Không xác định_',
           inline: false,
         },
@@ -279,7 +289,7 @@ async function sendModLogReport(
           inline: false,
         },
       )
-      .setFooter({ text: 'Hệ thống Bảo Vệ Tự Động • Tạp Việt Hóa Game' })
+      .setFooter({ text: 'Hệ thống Bảo Vệ Tự Động • Tạp Việt Hóa' })
       .setTimestamp();
 
     await logChannel.send({

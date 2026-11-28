@@ -20,20 +20,30 @@ import {
   UPDATE_MODAL_PREFIX,
   updateCommandData,
 } from './commands/update.js';
+import { executeSetupCommand, setupCommandData } from './commands/setup.js';
 import { handleAntiSpamMessage } from './services/antiSpam.js';
+import { initSettingsStore } from './services/settingsStore.js';
 import { startPublisherApiServer } from './api/server.js';
 
 validateBotEnv();
 
-async function syncGuildCommands(guildId: string): Promise<void> {
+const ALL_COMMANDS = [
+  newCommandData.toJSON(),
+  updateCommandData.toJSON(),
+  setupCommandData.toJSON(),
+];
+
+async function syncCommandsForGuild(guildId: string, guildName?: string): Promise<void> {
   try {
     const rest = new REST({ version: '10' }).setToken(config.discordToken);
     await rest.put(Routes.applicationGuildCommands(config.clientId, guildId), {
-      body: [newCommandData.toJSON(), updateCommandData.toJSON()],
+      body: ALL_COMMANDS,
     });
-    console.log(`⚡ Đã đồng bộ 2 lệnh /new và /update lên server ID: ${guildId}`);
+    console.log(
+      `⚡ Đã đồng bộ lệnh (/new, /update, /setup) cho máy chủ: ${guildName ? `${guildName} (${guildId})` : guildId}`,
+    );
   } catch (error) {
-    console.error('⚠️ Không thể tự động đồng bộ lệnh Slash:', error);
+    console.error(`⚠️ Không thể đồng bộ lệnh cho máy chủ ${guildId}:`, error);
   }
 }
 
@@ -69,24 +79,25 @@ function createBotClient(includeMessageContent: boolean): Client {
       ],
     });
 
-    console.log(`✅ Bot đã đăng nhập thành công: ${readyClient.user.tag}`);
     console.log(
-      `🛡️ Chống spam đa kênh: >= ${config.spamChannelThreshold} kênh trong ${config.spamTimeWindowSeconds}s -> Xóa tin + Kick + Báo cáo về kênh ${config.modLogChannelId}`,
+      `✅ Bot đã trực tuyến: ${readyClient.user.tag} (đang tham gia ${readyClient.guilds.cache.size} máy chủ)`,
     );
+
     if (!includeMessageContent) {
       console.warn(
-        '💡 Lưu ý: Bạn chưa bật MESSAGE CONTENT INTENT trên Discord Developer Portal. Mọi lệnh /new, /update và chống spam đa kênh vẫn hoạt động bình thường (chỉ ẩn nội dung chữ mẫu trong báo cáo).',
+        '💡 Chưa bật MESSAGE CONTENT INTENT trên Discord Developer Portal (chống spam đa kênh và các lệnh vẫn hoạt động bình thường).',
       );
     }
 
-    await syncGuildCommands(config.guildId);
+    // Tự động đồng bộ lệnh cho toàn bộ máy chủ Bot đang tham gia (Multi-Server)
+    await Promise.all(
+      readyClient.guilds.cache.map((guild) => syncCommandsForGuild(guild.id, guild.name)),
+    );
   });
 
   client.on(Events.GuildCreate, async (guild) => {
-    console.log(`📥 Bot vừa được thêm vào server: ${guild.name} (${guild.id})`);
-    if (guild.id === config.guildId) {
-      await syncGuildCommands(guild.id);
-    }
+    console.log(`📥 Bot vừa được mời vào máy chủ mới: ${guild.name} (${guild.id})`);
+    await syncCommandsForGuild(guild.id, guild.name);
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
@@ -96,6 +107,8 @@ function createBotClient(includeMessageContent: boolean): Client {
           await executeNewCommand(interaction);
         } else if (interaction.commandName === 'update') {
           await executeUpdateCommand(interaction);
+        } else if (interaction.commandName === 'setup') {
+          await executeSetupCommand(interaction);
         }
         return;
       }
@@ -132,8 +145,17 @@ function createBotClient(includeMessageContent: boolean): Client {
 }
 
 async function bootstrap(): Promise<void> {
-  let activeClient = createBotClient(true);
+  let activeClient: Client | null = null;
 
+  // Mở cổng Web Dashboard & Health Check ngay lập tức cho Render & UptimeRobot
+  if (config.enablePublisherApi) {
+    startPublisherApiServer(() => activeClient);
+  }
+
+  // Nạp cấu hình nóng đã lưu từ Cloudflare R2 (hoặc file cục bộ)
+  await initSettingsStore();
+
+  activeClient = createBotClient(true);
   try {
     await activeClient.login(config.discordToken);
   } catch (error) {
@@ -146,13 +168,9 @@ async function bootstrap(): Promise<void> {
       throw error;
     }
   }
-
-  if (config.enablePublisherApi) {
-    startPublisherApiServer(activeClient);
-  }
 }
 
 bootstrap().catch((error) => {
-  console.error('❌ Đăng nhập Discord thất bại (kiểm tra lại DISCORD_TOKEN trong .env):', error);
+  console.error('❌ Khởi động Bot thất bại:', error);
   process.exit(1);
 });
