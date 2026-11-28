@@ -1,0 +1,21 @@
+{
+  "name": "tap-viet-hoa-discord-bot",
+  "version": "1.0.0",
+  "description": "Bot Discord cho cộng đồng Tạp Việt Hóa Game (/new, /update, chống spam nick bị hack, và HTTP API cho Team102_Publisher)",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc",
+    "deploy-commands": "tsx src/deploy-commands.ts"
+  },
+  "dependencies": {
+    "discord.js": "^14.18.0",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}
