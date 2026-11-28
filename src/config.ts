@@ -54,8 +54,10 @@ export const config = {
   spamExemptChannelIds: parseIdSet(process.env.SPAM_EXEMPT_CHANNEL_IDS),
 
   enablePublisherApi: parseBoolean(process.env.ENABLE_PUBLISHER_API, true),
-  apiHost: process.env.API_HOST?.trim() || '127.0.0.1',
-  apiPort: parsePositiveInt(process.env.API_PORT, 3102),
+  apiHost: process.env.PORT
+    ? '0.0.0.0'
+    : process.env.API_HOST?.trim() || '127.0.0.1',
+  apiPort: parsePositiveInt(process.env.PORT || process.env.API_PORT, 3102),
   publisherApiKey: process.env.PUBLISHER_API_KEY?.trim() ?? '',
 };
 
