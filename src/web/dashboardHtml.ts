@@ -817,6 +817,14 @@ export function renderDashboardHtml(): string {
         renderServersList();
         renderGuildSwitcher();
 
+        const urlParams = new URLSearchParams(window.location.search);
+        const autoGuild = urlParams.get('guild');
+        if (autoGuild && (data.guilds || []).some((g) => g.id === autoGuild && g.botJoined)) {
+          window.history.replaceState({}, '', '/');
+          selectGuild(autoGuild);
+          return;
+        }
+
         if (!activeGuildId && !silent) {
           showServersPicker();
         }
@@ -854,7 +862,7 @@ export function renderDashboardHtml(): string {
 
           const actionHtml = g.botJoined
             ? '<button class="btn-primary" onclick="selectGuild(\\'' + escapeHtml(g.id) + '\\')">Quản lý</button>'
-            : '<a class="btn-outline" href="' + escapeHtml(g.inviteUrl) + '" target="_blank" rel="noopener"><span>Thêm Bot</span><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 11L11 5M6 5h5v5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>';
+            : '<a class="btn-outline" href="' + escapeHtml(g.inviteUrl) + '"><span>Thêm Bot</span><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 11L11 5M6 5h5v5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>';
 
           return (
             '<div class="row-item" style="display:flex; align-items:center; justify-content:space-between; gap:16px;">' +

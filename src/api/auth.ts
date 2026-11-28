@@ -110,18 +110,47 @@ export function getSessionFromRequest(req: IncomingMessage): DashboardSession | 
 }
 
 export function buildBotInviteUrl(guildId?: string): string {
-  // Quyền chuẩn: ViewChannel, SendMessages, SendMessagesInThreads, EmbedLinks, AttachFiles, MentionEveryone, ManageMessages, KickMembers, ReadMessageHistory
-  const permissions = '274878163970';
+  if (guildId) {
+    return `/auth/invite?guild_id=${encodeURIComponent(guildId)}`;
+  }
+  return '/auth/invite';
+}
+
+export function handleBotInviteRedirect(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): void {
+  if (!config.clientSecret) {
+    res.writeHead(302, { Location: '/?error=missing_client_secret' });
+    res.end();
+    return;
+  }
+
+  const guildId = url.searchParams.get('guild_id')?.trim() || '';
+  const state = crypto.randomBytes(16).toString('hex');
+  const redirectUri = `${resolveRequestOrigin(req)}/auth/discord/callback`;
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+
   const params = new URLSearchParams({
     client_id: config.clientId,
-    permissions,
-    scope: 'bot applications.commands',
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'identify guilds bot applications.commands',
+    permissions: '274878163970',
+    state,
   });
+
   if (guildId) {
     params.set('guild_id', guildId);
     params.set('disable_guild_select', 'true');
   }
-  return `https://discord.com/oauth2/authorize?${params.toString()}`;
+
+  res.writeHead(302, {
+    'Set-Cookie': `${STATE_COOKIE}=${state}; HttpOnly; Path=/; Max-Age=600; SameSite=Lax${secureFlag}`,
+    Location: `https://discord.com/oauth2/authorize?${params.toString()}`,
+  });
+  res.end();
 }
 
 export function handleDiscordLoginRedirect(
@@ -276,13 +305,17 @@ export async function handleDiscordOAuthCallback(
 
     const signedCookie = signSessionId(sessionId);
     const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+    const invitedGuildId = url.searchParams.get('guild_id')?.trim();
+    const targetLocation = invitedGuildId
+      ? `/?guild=${encodeURIComponent(invitedGuildId)}`
+      : '/';
 
     res.writeHead(302, {
       'Set-Cookie': [
         `${STATE_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${secureFlag}`,
         `${SESSION_COOKIE}=${encodeURIComponent(signedCookie)}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax${secureFlag}`,
       ],
-      Location: '/',
+      Location: targetLocation,
     });
     res.end();
   } catch (err) {

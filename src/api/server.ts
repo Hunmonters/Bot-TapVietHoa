@@ -6,6 +6,7 @@ import {
   buildBotInviteUrl,
   DashboardSession,
   getSessionFromRequest,
+  handleBotInviteRedirect,
   handleDiscordLoginRedirect,
   handleDiscordOAuthCallback,
   handleLogout,
@@ -175,9 +176,14 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
       return;
     }
 
-    // 3. Luồng Đăng nhập Discord OAuth2
+    // 3. Luồng Đăng nhập & Mời Bot qua Discord OAuth2 (hỗ trợ cả Requires OAuth2 Code Grant)
     if (method === 'GET' && url.pathname === '/auth/discord') {
       handleDiscordLoginRedirect(req, res);
+      return;
+    }
+
+    if (method === 'GET' && url.pathname === '/auth/invite') {
+      handleBotInviteRedirect(req, res, url);
       return;
     }
 
