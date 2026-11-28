@@ -108,8 +108,16 @@ export function startPublisherApiServer(client: Client): Server {
     const method = req.method || 'GET';
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
-    // 1. Health check cho Team102_Publisher.exe kiểm tra kết nối
-    if (method === 'GET' && url.pathname === '/api/health') {
+    // 1. Health check cho UptimeRobot (GET/HEAD / hoặc /api/health) & Team102_Publisher.exe
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      (url.pathname === '/' || url.pathname === '/api/health')
+    ) {
+      if (method === 'HEAD') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end();
+        return;
+      }
       sendJson(res, 200, {
         ok: true,
         botReady: client.isReady(),
