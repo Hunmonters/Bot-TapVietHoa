@@ -165,18 +165,12 @@ export async function publishNewTranslation(
 
   let resolvedName = payload.gameName?.trim() ?? '';
   let resolvedCover = payload.coverImageUrl?.trim() ?? '';
-  let storeUrl: string | undefined;
 
   if (payload.steamInput?.trim()) {
-    const quickAppId = extractSteamAppId(payload.steamInput);
-    if (quickAppId) {
-      storeUrl = `https://store.steampowered.com/app/${quickAppId}/`;
-    }
     if (!resolvedName || !resolvedCover) {
       const steamInfo = await fetchSteamGameInfo(payload.steamInput);
       if (!resolvedName) resolvedName = steamInfo.name;
       if (!resolvedCover) resolvedCover = steamInfo.headerImage;
-      storeUrl = steamInfo.storeUrl;
     }
   }
 
@@ -186,7 +180,7 @@ export async function publishNewTranslation(
 
   const noteText =
     payload.notes?.trim() || 'Các bạn tải về trải nghiệm tiếng Việt trọn vẹn nhé 🥰';
-  const descriptionLines = noteText
+  const noteLines = noteText
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
@@ -194,38 +188,28 @@ export async function publishNewTranslation(
 
   const translatorName = payload.translator?.trim() || DEFAULT_TRANSLATOR_NAME;
 
+  // Tiêu đề lớn nổi bật bằng Markdown H1 (#) như mẫu Discohook + dòng thông tin chữ lớn rõ ràng
+  const metaParts: string[] = [];
+  if (payload.buildId?.trim()) {
+    metaParts.push(`⚙️ **Build ID:** \`${payload.buildId.trim()}\``);
+  }
+  if (payload.version?.trim()) {
+    metaParts.push(`🏷️ **Phiên bản:** \`${payload.version.trim()}\``);
+  }
+  metaParts.push(`👥 **Thực hiện:** **${translatorName}**`);
+
+  const fullDescription = [
+    `# [Hoàn Thành] ${resolvedName} VIỆT HÓA`,
+    noteLines.join('\n'),
+    '',
+    metaParts.join('   •   '),
+  ].join('\n');
+
   const embed = new EmbedBuilder()
     .setColor(hexToColorInt(settings.newEmbedColor, 0x2ecc71))
-    .setTitle(`[Hoàn Thành] ${resolvedName} VIỆT HÓA`)
-    .setDescription(descriptionLines.join('\n'))
+    .setDescription(fullDescription)
     .setFooter({ text: `${translatorName} • Việt Hóa Mới` })
     .setTimestamp();
-
-  if (storeUrl) {
-    embed.setURL(storeUrl);
-  }
-
-  if (payload.buildId?.trim()) {
-    embed.addFields({
-      name: '🔢 Build ID',
-      value: `\`${payload.buildId.trim()}\``,
-      inline: true,
-    });
-  }
-
-  if (payload.version?.trim()) {
-    embed.addFields({
-      name: '📌 Phiên bản',
-      value: payload.version.trim(),
-      inline: true,
-    });
-  }
-
-  embed.addFields({
-    name: '👥 Nhóm / Người dịch',
-    value: translatorName,
-    inline: true,
-  });
 
   if (isHttpUrl(resolvedCover)) {
     embed.setImage(resolvedCover);
@@ -274,18 +258,12 @@ export async function publishUpdateTranslation(
     payload.games.map(async (item) => {
       let name = item.gameName?.trim() ?? '';
       let cover = item.coverImageUrl?.trim() ?? '';
-      let storeUrl: string | undefined;
 
       if (item.steamInput?.trim()) {
-        const quickAppId = extractSteamAppId(item.steamInput);
-        if (quickAppId) {
-          storeUrl = `https://store.steampowered.com/app/${quickAppId}/`;
-        }
         if (!name || !cover) {
           const steamInfo = await fetchSteamGameInfo(item.steamInput);
           if (!name) name = steamInfo.name;
           if (!cover) cover = steamInfo.headerImage;
-          storeUrl = steamInfo.storeUrl;
         }
       }
 
@@ -296,7 +274,6 @@ export async function publishUpdateTranslation(
       return {
         name,
         cover,
-        storeUrl,
         buildId: item.buildId?.trim(),
       };
     }),
@@ -307,35 +284,28 @@ export async function publishUpdateTranslation(
   const colorInt = hexToColorInt(settings.updateEmbedColor, 0x3b82f6);
 
   const embeds = resolvedGames.map((game, index) => {
+    const metaParts: string[] = [];
+    if (game.buildId) {
+      metaParts.push(`⚙️ **Build ID:** \`${game.buildId}\``);
+    }
+    if (index === 0 || !isMulti) {
+      metaParts.push(`👥 **Thực hiện:** **${translatorName}**`);
+    }
+
+    const descBlocks = [
+      `# [Cập Nhật] ${game.name} VIỆT HÓA`,
+      '• Đã cập nhật bản Việt hóa tương thích với phiên bản mới nhất trên Steam! 🔄\n• Các bạn mở **Tạp Việt Hóa Launcher** để cập nhật và trải nghiệm nhé!',
+    ];
+    if (metaParts.length > 0) {
+      descBlocks.push('', metaParts.join('   •   '));
+    }
+
     const embed = new EmbedBuilder()
       .setColor(colorInt)
-      .setTitle(`[Cập Nhật] ${game.name} VIỆT HÓA`)
-      .setDescription(
-        '• Đã cập nhật bản Việt hóa tương thích với phiên bản mới nhất trên Steam! 🔄\n• Các bạn mở **Tạp Việt Hóa Launcher** để cập nhật và trải nghiệm nhé!',
-      );
-
-    if (game.storeUrl) {
-      embed.setURL(game.storeUrl);
-    }
+      .setDescription(descBlocks.join('\n'));
 
     if (isHttpUrl(game.cover)) {
       embed.setImage(game.cover);
-    }
-
-    if (game.buildId) {
-      embed.addFields({
-        name: '🔢 Build ID',
-        value: `\`${game.buildId}\``,
-        inline: true,
-      });
-    }
-
-    if (index === 0 || !isMulti) {
-      embed.addFields({
-        name: '👥 Nhóm / Người dịch',
-        value: translatorName,
-        inline: true,
-      });
     }
 
     if (index === resolvedGames.length - 1) {

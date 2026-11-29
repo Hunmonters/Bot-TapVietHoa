@@ -172,7 +172,15 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
 
     // 2. Trang giao diện Web Quản Trị tại đường dẫn gốc GET /
     if (method === 'GET' && url.pathname === '/') {
-      sendHtml(res, 200, renderDashboardHtml());
+      sendHtml(
+        res,
+        200,
+        renderDashboardHtml({
+          botName: client?.user?.username || 'Tạp Việt Hóa',
+          botTag: client?.user?.tag || 'Tạp Việt Hóa',
+          botAvatarUrl: client?.user?.displayAvatarURL({ size: 128 }) || null,
+        }),
+      );
       return;
     }
 
@@ -255,6 +263,7 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
         authenticated: true,
         botReady: Boolean(client?.isReady()),
         botTag: client?.user?.tag ?? null,
+        botAvatarUrl: client?.user?.displayAvatarURL({ size: 128 }) ?? null,
         user: session.user,
         guilds,
       });
