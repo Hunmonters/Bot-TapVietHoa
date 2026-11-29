@@ -4,6 +4,7 @@ import { isR2Configured, readStateJson, writeStateJson } from './r2Storage.js';
 
 export interface GuildSettings {
   guildId: string;
+  receiveFromPublisher: boolean;
   newChannelId: string;
   updateChannelId: string;
   modLogChannelId: string;
@@ -34,7 +35,7 @@ export interface SpamIncidentRecord {
 }
 
 export interface PersistedBotState {
-  defaultPublisherGuildId: string;
+  defaultPublisherGuildId?: string;
   guilds: Record<string, GuildSettings>;
   incidents: SpamIncidentRecord[];
 }
@@ -42,6 +43,7 @@ export interface PersistedBotState {
 function createDefaultGuildSettings(guildId: string, useEnvChannels = false): GuildSettings {
   return {
     guildId,
+    receiveFromPublisher: useEnvChannels,
     newChannelId: useEnvChannels ? config.newTranslationChannelId : '',
     updateChannelId: useEnvChannels ? config.updateTranslationChannelId : '',
     modLogChannelId: useEnvChannels ? config.modLogChannelId : '',
@@ -59,7 +61,6 @@ function createDefaultGuildSettings(guildId: string, useEnvChannels = false): Gu
 }
 
 let state: PersistedBotState = {
-  defaultPublisherGuildId: config.guildId || '',
   guilds: config.guildId
     ? { [config.guildId]: createDefaultGuildSettings(config.guildId, true) }
     : {},
@@ -81,12 +82,27 @@ export async function initSettingsStore(): Promise<void> {
     try {
       const parsed = JSON.parse(raw) as Partial<PersistedBotState>;
       if (parsed && typeof parsed === 'object') {
+        const loadedGuilds: Record<string, GuildSettings> = {};
+        const rawGuilds =
+          parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {};
+
+        for (const [gid, g] of Object.entries(rawGuilds)) {
+          if (!g || typeof g !== 'object') continue;
+          const receive =
+            typeof g.receiveFromPublisher === 'boolean'
+              ? g.receiveFromPublisher
+              : parsed.defaultPublisherGuildId === gid;
+
+          loadedGuilds[gid] = {
+            ...createDefaultGuildSettings(gid, false),
+            ...g,
+            guildId: gid,
+            receiveFromPublisher: receive,
+          };
+        }
+
         state = {
-          defaultPublisherGuildId:
-            typeof parsed.defaultPublisherGuildId === 'string'
-              ? parsed.defaultPublisherGuildId
-              : config.guildId || '',
-          guilds: parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {},
+          guilds: loadedGuilds,
           incidents: Array.isArray(parsed.incidents) ? parsed.incidents.slice(0, 100) : [],
         };
       }
@@ -99,7 +115,6 @@ export async function initSettingsStore(): Promise<void> {
     }
   }
 
-  // Khởi tạo lần đầu từ .env và đồng bộ ngay lên R2 nếu có
   if (isR2Configured()) {
     schedulePersist();
   }
@@ -108,15 +123,28 @@ export async function initSettingsStore(): Promise<void> {
   );
 }
 
-export function getDefaultPublisherGuildId(fallbackGuildId?: string): string {
-  if (state.defaultPublisherGuildId) return state.defaultPublisherGuildId;
-  if (config.guildId) return config.guildId;
-  return fallbackGuildId || '';
+/**
+ * Trả về danh sách toàn bộ các máy chủ đang bật "Nhận bài từ Team102_Publisher.exe".
+ * Cho phép gửi đồng thời sang 1 hoặc nhiều máy chủ nếu người dùng bật công tắc ở nhiều máy chủ!
+ */
+export function getPublisherTargetGuildIds(fallbackGuildId?: string): string[] {
+  const enabled = Object.values(state.guilds)
+    .filter((g) => g.receiveFromPublisher && Boolean(g.newChannelId || g.updateChannelId))
+    .map((g) => g.guildId);
+
+  if (enabled.length > 0) return enabled;
+
+  const anyConfigured = Object.values(state.guilds)
+    .filter((g) => Boolean(g.newChannelId || g.updateChannelId))
+    .map((g) => g.guildId);
+
+  if (anyConfigured.length > 0) return [anyConfigured[0]];
+  if (config.guildId) return [config.guildId];
+  return fallbackGuildId ? [fallbackGuildId] : [];
 }
 
-export function setDefaultPublisherGuildId(guildId: string): void {
-  state.defaultPublisherGuildId = guildId.trim();
-  schedulePersist();
+export function getDefaultPublisherGuildId(fallbackGuildId?: string): string {
+  return getPublisherTargetGuildIds(fallbackGuildId)[0] || '';
 }
 
 export function getGuildSettings(guildId: string): GuildSettings {
@@ -133,7 +161,7 @@ export function getGuildSettings(guildId: string): GuildSettings {
 export function updateGuildSettings(
   guildId: string,
   patch: Partial<Omit<GuildSettings, 'guildId'>>,
-  makeDefaultPublisher?: boolean,
+  receiveFromPublisher?: boolean,
 ): GuildSettings {
   const current = getGuildSettings(guildId);
 
@@ -149,9 +177,17 @@ export function updateGuildSettings(
     return Math.min(max, Math.max(min, Math.round(n)));
   };
 
+  const nextReceive =
+    receiveFromPublisher !== undefined
+      ? receiveFromPublisher
+      : typeof patch.receiveFromPublisher === 'boolean'
+        ? patch.receiveFromPublisher
+        : current.receiveFromPublisher;
+
   const updated: GuildSettings = {
     ...current,
     guildId,
+    receiveFromPublisher: nextReceive,
     newChannelId:
       patch.newChannelId !== undefined ? patch.newChannelId.trim() : current.newChannelId,
     updateChannelId:
@@ -193,12 +229,6 @@ export function updateGuildSettings(
   };
 
   state.guilds[guildId] = updated;
-  if (makeDefaultPublisher === true) {
-    state.defaultPublisherGuildId = guildId;
-  } else if (makeDefaultPublisher === false && state.defaultPublisherGuildId === guildId) {
-    state.defaultPublisherGuildId = '';
-  }
-
   schedulePersist();
   return updated;
 }

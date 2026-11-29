@@ -18,9 +18,9 @@ import {
   UpdateGameItemInput,
 } from '../services/publisher.js';
 import {
-  getDefaultPublisherGuildId,
   getGuildIncidents,
   getGuildSettings,
+  getPublisherTargetGuildIds,
   GuildSettings,
   updateGuildSettings,
 } from '../services/settingsStore.js';
@@ -205,19 +205,25 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
         return;
       }
 
-      const defaultPubId = getDefaultPublisherGuildId(client?.guilds.cache.first()?.id);
+      const activePubIds = new Set(
+        getPublisherTargetGuildIds(client?.guilds.cache.first()?.id),
+      );
       const mergedMap = new Map(
-        session.adminGuilds.map((g) => [
-          g.id,
-          {
-            id: g.id,
-            name: g.name,
-            iconUrl: g.iconUrl,
-            owner: g.owner,
-            botJoined: Boolean(client?.guilds.cache.has(g.id)),
-            inviteUrl: buildBotInviteUrl(g.id),
-          },
-        ]),
+        session.adminGuilds.map((g) => {
+          const joined = Boolean(client?.guilds.cache.has(g.id));
+          return [
+            g.id,
+            {
+              id: g.id,
+              name: g.name,
+              iconUrl: g.iconUrl,
+              owner: g.owner,
+              botJoined: joined,
+              receiveFromPublisher: joined && activePubIds.has(g.id),
+              inviteUrl: buildBotInviteUrl(g.id),
+            },
+          ];
+        }),
       );
 
       // Bổ sung máy chủ Bot đang tham gia mà user là Chủ sở hữu (phòng trường hợp vừa tạo server mới)
@@ -230,6 +236,7 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
               iconUrl: g.iconURL({ size: 128 }),
               owner: true,
               botJoined: true,
+              receiveFromPublisher: activePubIds.has(g.id),
               inviteUrl: buildBotInviteUrl(g.id),
             });
           }
@@ -238,8 +245,8 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
 
       const guilds = Array.from(mergedMap.values()).sort((a, b) => {
         if (a.botJoined !== b.botJoined) return a.botJoined ? -1 : 1;
-        if ((a.id === defaultPubId) !== (b.id === defaultPubId)) {
-          return a.id === defaultPubId ? -1 : 1;
+        if (a.receiveFromPublisher !== b.receiveFromPublisher) {
+          return a.receiveFromPublisher ? -1 : 1;
         }
         return a.name.localeCompare(b.name, 'vi');
       });
@@ -248,7 +255,6 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
         authenticated: true,
         botReady: Boolean(client?.isReady()),
         botTag: client?.user?.tag ?? null,
-        defaultPublisherGuildId: defaultPubId,
         user: session.user,
         guilds,
       });
@@ -317,7 +323,6 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
           }));
 
         const settings = getGuildSettings(targetGuildId);
-        const defaultPubId = getDefaultPublisherGuildId(client.guilds.cache.first()?.id);
 
         sendJson(res, 200, {
           ok: true,
@@ -329,7 +334,7 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
           channels,
           roles,
           settings,
-          isDefaultPublisher: defaultPubId === targetGuildId,
+          isDefaultPublisher: settings.receiveFromPublisher,
           incidents: getGuildIncidents(targetGuildId),
         });
         return;
@@ -346,12 +351,11 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
           const makeDefault = asOptionalBoolean(body.makeDefaultPublisher);
 
           const updated = updateGuildSettings(targetGuildId, rawSettings, makeDefault);
-          const defaultPubId = getDefaultPublisherGuildId(client.guilds.cache.first()?.id);
 
           sendJson(res, 200, {
             ok: true,
             settings: updated,
-            isDefaultPublisher: defaultPubId === targetGuildId,
+            isDefaultPublisher: updated.receiveFromPublisher,
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Lỗi cập nhật cấu hình';
@@ -416,21 +420,55 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
           asOptionalString(body.steamAppId) ||
           asOptionalString(body.steam);
 
-        const result = await publishNewTranslation(client, {
-          guildId: asOptionalString(body.guildId),
-          steamInput,
-          gameName: asOptionalString(body.gameName),
-          coverImageUrl: asOptionalString(body.coverImageUrl),
-          buildId: asOptionalString(body.buildId),
-          version: asOptionalString(body.version),
-          translator: asOptionalString(body.translator),
-          notes: asOptionalString(body.notes),
-          webUrl: asOptionalString(body.webUrl),
-          pingEveryone: asOptionalBoolean(body.pingEveryone),
-          channelIdOverride: asOptionalString(body.channelId),
-        });
+        const explicitGuild = asOptionalString(body.guildId);
+        const targetGuilds = explicitGuild
+          ? [explicitGuild]
+          : getPublisherTargetGuildIds(client.guilds.cache.first()?.id).filter((id) =>
+              client.guilds.cache.has(id),
+            );
 
-        sendJson(res, 200, { ok: true, ...result });
+        if (targetGuilds.length === 0) {
+          throw new Error(
+            'Chưa có máy chủ nào bật "Nhận bài từ Team102_Publisher.exe". Hãy bật công tắc này trong trang Web Quản Trị.',
+          );
+        }
+
+        const outcomes = await Promise.allSettled(
+          targetGuilds.map((gid) =>
+            publishNewTranslation(client, {
+              guildId: gid,
+              steamInput,
+              gameName: asOptionalString(body.gameName),
+              coverImageUrl: asOptionalString(body.coverImageUrl),
+              buildId: asOptionalString(body.buildId),
+              version: asOptionalString(body.version),
+              translator: asOptionalString(body.translator),
+              notes: asOptionalString(body.notes),
+              webUrl: asOptionalString(body.webUrl),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
+              channelIdOverride: asOptionalString(body.channelId),
+            }),
+          ),
+        );
+
+        const fulfilled = outcomes.filter(
+          (o): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishNewTranslation>>> =>
+            o.status === 'fulfilled',
+        );
+
+        if (fulfilled.length === 0) {
+          const firstErr =
+            outcomes[0]?.status === 'rejected'
+              ? String(outcomes[0].reason?.message || outcomes[0].reason)
+              : 'Không thể gửi bài';
+          throw new Error(firstErr);
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          ...fulfilled[0].value,
+          publishedCount: fulfilled.length,
+        });
         return;
       }
 
@@ -472,16 +510,52 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
           }
         }
 
-        const result = await publishUpdateTranslation(client, {
-          guildId: asOptionalString(body.guildId),
-          games,
-          translator: asOptionalString(body.translator),
-          webUrl: asOptionalString(body.webUrl),
-          pingEveryone: asOptionalBoolean(body.pingEveryone),
-          channelIdOverride: asOptionalString(body.channelId),
-        });
+        const explicitGuild = asOptionalString(body.guildId);
+        const targetGuilds = explicitGuild
+          ? [explicitGuild]
+          : getPublisherTargetGuildIds(client.guilds.cache.first()?.id).filter((id) =>
+              client.guilds.cache.has(id),
+            );
 
-        sendJson(res, 200, { ok: true, ...result });
+        if (targetGuilds.length === 0) {
+          throw new Error(
+            'Chưa có máy chủ nào bật "Nhận bài từ Team102_Publisher.exe". Hãy bật công tắc này trong trang Web Quản Trị.',
+          );
+        }
+
+        const outcomes = await Promise.allSettled(
+          targetGuilds.map((gid) =>
+            publishUpdateTranslation(client, {
+              guildId: gid,
+              games,
+              translator: asOptionalString(body.translator),
+              webUrl: asOptionalString(body.webUrl),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
+              channelIdOverride: asOptionalString(body.channelId),
+            }),
+          ),
+        );
+
+        const fulfilled = outcomes.filter(
+          (
+            o,
+          ): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishUpdateTranslation>>> =>
+            o.status === 'fulfilled',
+        );
+
+        if (fulfilled.length === 0) {
+          const firstErr =
+            outcomes[0]?.status === 'rejected'
+              ? String(outcomes[0].reason?.message || outcomes[0].reason)
+              : 'Không thể gửi bài cập nhật';
+          throw new Error(firstErr);
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          ...fulfilled[0].value,
+          publishedCount: fulfilled.length,
+        });
         return;
       }
 

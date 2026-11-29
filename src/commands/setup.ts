@@ -87,7 +87,7 @@ export async function executeSetupCommand(
       )
     : getGuildSettings(interaction.guildId);
 
-  const isDefaultPub = getDefaultPublisherGuildId() === interaction.guildId;
+  const isDefaultPub = settings.receiveFromPublisher;
   const fmtCh = (id: string) => (id ? `<#${id}>` : '_Chưa chọn_');
   const dashHint = config.dashboardBaseUrl
     ? `\n🌐 Bảng điều khiển Web: ${config.dashboardBaseUrl}`

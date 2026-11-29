@@ -855,8 +855,8 @@ export function renderDashboardHtml(): string {
           const iconHtml = g.iconUrl
             ? '<img class="guild-icon" src="' + escapeHtml(g.iconUrl) + '" alt="" />'
             : '<div class="guild-icon">' + escapeHtml(initials(g.name)) + '</div>';
-          const isDef = meState.defaultPublisherGuildId === g.id;
-          const defBadge = isDef ? ' <span class="tag-subtle">Mặc định Publisher</span>' : '';
+          const isDef = Boolean(g.receiveFromPublisher);
+          const defBadge = isDef ? ' <span class="tag-subtle">Nhận bài Publisher</span>' : '';
           const roleText = g.owner ? 'Chủ sở hữu' : 'Quản trị viên';
           const statusText = g.botJoined ? 'Bot đã tham gia' : 'Chưa có Bot';
 
