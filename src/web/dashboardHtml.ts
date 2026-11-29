@@ -805,8 +805,19 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
         <span>Tiếp tục với Discord</span>
       </a>
 
-      <div style="margin-top:24px; padding-top:18px; border-top:1px solid var(--border); font-size:13.5px; color:var(--muted);">
-        Chỉ sử dụng quyền đọc thông tin định danh (<code class="mono">identify</code>) và danh sách máy chủ bạn quản lý (<code class="mono">guilds</code>).
+      <div style="margin-top:18px; text-align:center;">
+        <button type="button" onclick="document.getElementById('key-login-box').classList.toggle('hidden')" style="background:none; border:0; color:var(--muted); font-size:13.5px; cursor:pointer; text-decoration:underline;">
+          Hoặc đăng nhập trực tiếp bằng khóa quản trị (PUBLISHER_API_KEY)
+        </button>
+      </div>
+
+      <div id="key-login-box" class="hidden" style="margin-top:14px; display:flex; gap:8px;">
+        <input id="txt-admin-key" type="password" class="mono" placeholder="Dán PUBLISHER_API_KEY..." style="flex:1;" onkeydown="if(event.key==='Enter') loginWithApiKey()" />
+        <button type="button" class="btn-brand" onclick="loginWithApiKey()" style="padding:0 16px; height:46px;">Vào</button>
+      </div>
+
+      <div style="margin-top:20px; padding-top:18px; border-top:1px solid var(--border); font-size:13.5px; color:var(--muted);">
+        Phiên đăng nhập được mã hóa và tự động duy trì trong 30 ngày (kể cả khi máy chủ Render khởi động lại).
       </div>
     </div>
   </div>
@@ -1180,12 +1191,20 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
 
           const params = new URLSearchParams(window.location.search);
           const err = params.get('error');
+          const reason = params.get('reason') || '';
           const errBox = document.getElementById('login-error');
           if (err === 'missing_client_secret') {
             errBox.textContent = 'Chưa cấu hình biến CLIENT_SECRET trên máy chủ Render.';
             errBox.classList.remove('hidden');
+          } else if (reason === 'rate_limited_429') {
+            errBox.textContent = 'IP dùng chung của gói Render Free đang bị Discord giới hạn tạm thời (429). Bạn có thể bấm lại sau ít phút hoặc vào ngay bằng khóa PUBLISHER_API_KEY bên dưới!';
+            errBox.classList.remove('hidden');
+            document.getElementById('key-login-box').classList.remove('hidden');
+          } else if (reason === 'invalid_client_secret') {
+            errBox.textContent = 'Mã CLIENT_SECRET trên Render không khớp với Discord Developer Portal (hãy kiểm tra lại dấu gạch ngang ở đầu mã).';
+            errBox.classList.remove('hidden');
           } else if (err) {
-            errBox.textContent = 'Đăng nhập Discord chưa hoàn tất (' + err + '). Vui lòng thử lại.';
+            errBox.textContent = 'Đăng nhập Discord chưa hoàn tất (' + err + (reason ? ': ' + reason : '') + '). Vui lòng bấm thử lại.';
             errBox.classList.remove('hidden');
           }
           return;
@@ -1501,6 +1520,26 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
         showToast('Lỗi kết nối tới máy chủ Bot.');
       } finally {
         btn.disabled = false;
+      }
+    }
+
+    async function loginWithApiKey() {
+      const key = document.getElementById('txt-admin-key').value.trim();
+      if (!key) {
+        showToast('Vui lòng dán khóa PUBLISHER_API_KEY.');
+        return;
+      }
+      const res = await fetch('/auth/key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: key }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        window.history.replaceState({}, '', '/');
+        loadMe(false);
+      } else {
+        showToast(data.error || 'Khóa không hợp lệ.');
       }
     }
 

@@ -4,6 +4,7 @@ import { ChannelType, Client } from 'discord.js';
 import { config } from '../config.js';
 import {
   buildBotInviteUrl,
+  createApiKeyOwnerCookie,
   DashboardSession,
   getSessionFromRequest,
   handleBotInviteRedirect,
@@ -136,6 +137,9 @@ function userCanManageGuild(
   client: Client | null,
   guildId: string,
 ): boolean {
+  if (session.user.isApiKeyOwner) {
+    return true;
+  }
   if (session.adminGuilds.some((g) => g.id === guildId)) {
     return true;
   }
@@ -196,7 +200,30 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
     }
 
     if (method === 'GET' && url.pathname === '/auth/discord/callback') {
-      await handleDiscordOAuthCallback(req, res, url);
+      await handleDiscordOAuthCallback(req, res, url, client);
+      return;
+    }
+
+    if (method === 'POST' && url.pathname === '/auth/key') {
+      try {
+        const body = await readJsonBody(req);
+        const key = asOptionalString(body.apiKey) || '';
+        const authRes = createApiKeyOwnerCookie(req, key, client);
+        if (!authRes.ok || !authRes.setCookieHeader) {
+          sendJson(res, 401, { ok: false, error: authRes.error });
+          return;
+        }
+        const payload = JSON.stringify({ ok: true });
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Set-Cookie': authRes.setCookieHeader,
+          'Content-Length': Buffer.byteLength(payload),
+        });
+        res.end(payload);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Lỗi đăng nhập';
+        sendJson(res, 400, { ok: false, error: msg });
+      }
       return;
     }
 
@@ -234,10 +261,13 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
         }),
       );
 
-      // Bổ sung máy chủ Bot đang tham gia mà user là Chủ sở hữu (phòng trường hợp vừa tạo server mới)
+      // Bổ sung máy chủ Bot đang tham gia mà user là Chủ sở hữu (hoặc đăng nhập bằng khóa Admin)
       if (client?.isReady()) {
         for (const g of client.guilds.cache.values()) {
-          if (g.ownerId === session.user.id && !mergedMap.has(g.id)) {
+          if (
+            (session.user.isApiKeyOwner || g.ownerId === session.user.id) &&
+            !mergedMap.has(g.id)
+          ) {
             mergedMap.set(g.id, {
               id: g.id,
               name: g.name,
