@@ -1087,7 +1087,7 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
           <div class="panel-card">
             <h2 class="panel-title">Cấu hình kênh nhận ảnh Donate & Role Người ủng hộ</h2>
             <p class="panel-desc">
-              Khi thành viên gửi ảnh chụp chuyển khoản vào kênh được chọn bên dưới, Bot sẽ tự động hiện nút <b>✅ Cấp Role Dân ủng hộ</b> để Admin bấm duyệt 1 chạm và gửi tin nhắn riêng (DM) cảm ơn. Nếu về sau kênh cũ bị xóa hoặc tạo lại kênh mới, bạn chỉ cần chọn lại tại đây.
+              Khi thành viên gửi ảnh chuyển khoản vào kênh bên dưới, kênh đó sẽ giữ nguyên sạch sẽ (không lộ nút bấm ra ngoài) — thay vào đó Bot gửi riêng thẻ duyệt kèm ảnh vào <b>Tin nhắn riêng (DM) của bạn</b> (hoặc bạn bấm <b>Chuột phải vào tin nhắn → Ứng dụng → Cấp Role Dân ủng hộ</b> ẩn 100%).
             </p>
 
             <div id="donate-ch-missing" class="error-banner hidden" style="margin-top:18px; margin-bottom:0; border-color:rgba(255,159,28,0.45); background:rgba(255,159,28,0.1); color:#fcd34d;">

@@ -10,6 +10,7 @@ export interface GuildSettings {
   modLogChannelId: string;
   checkDonateChannelId: string;
   supporterRoleId: string;
+  approverUserId?: string;
   pingEveryone: boolean;
   launcherUrl: string;
   libraryUrl: string;
@@ -214,6 +215,10 @@ export function updateGuildSettings(
       patch.supporterRoleId !== undefined
         ? patch.supporterRoleId.trim()
         : current.supporterRoleId,
+    approverUserId:
+      patch.approverUserId !== undefined
+        ? patch.approverUserId.trim()
+        : current.approverUserId,
     pingEveryone:
       typeof patch.pingEveryone === 'boolean' ? patch.pingEveryone : current.pingEveryone,
     launcherUrl:

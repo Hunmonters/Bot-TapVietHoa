@@ -24,10 +24,13 @@ import { executeSetupCommand, setupCommandData } from './commands/setup.js';
 import { capRoleCommandData, executeCapRoleCommand } from './commands/capRole.js';
 import { handleAntiSpamMessage } from './services/antiSpam.js';
 import {
+  executeSupporterContextMenu,
   handleCheckDonateMessage,
   handleSupporterButton,
   SUPPORTER_APPROVE_PREFIX,
+  SUPPORTER_CONTEXT_MENU_NAME,
   SUPPORTER_DISMISS_PREFIX,
+  supporterContextMenuData,
 } from './services/supporter.js';
 import { initSettingsStore } from './services/settingsStore.js';
 import { startPublisherApiServer } from './api/server.js';
@@ -39,6 +42,7 @@ const ALL_COMMANDS = [
   updateCommandData.toJSON(),
   setupCommandData.toJSON(),
   capRoleCommandData.toJSON(),
+  supporterContextMenuData.toJSON(),
 ];
 
 async function syncCommandsForGuild(guildId: string, guildName?: string): Promise<void> {
@@ -118,6 +122,13 @@ function createBotClient(includeMessageContent: boolean): Client {
           await executeSetupCommand(interaction);
         } else if (interaction.commandName === 'cap-role') {
           await executeCapRoleCommand(interaction);
+        }
+        return;
+      }
+
+      if (interaction.isMessageContextMenuCommand()) {
+        if (interaction.commandName === SUPPORTER_CONTEXT_MENU_NAME) {
+          await executeSupporterContextMenu(interaction);
         }
         return;
       }

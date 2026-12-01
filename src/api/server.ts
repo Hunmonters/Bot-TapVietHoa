@@ -387,6 +387,9 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
             body.settings && typeof body.settings === 'object'
               ? (body.settings as Partial<GuildSettings>)
               : {};
+          if (!session.user.isApiKeyOwner && /^\d{15,22}$/.test(session.user.id)) {
+            rawSettings.approverUserId = session.user.id;
+          }
           const makeDefault = asOptionalBoolean(body.makeDefaultPublisher);
 
           const updated = updateGuildSettings(targetGuildId, rawSettings, makeDefault);
