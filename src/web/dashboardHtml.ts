@@ -885,6 +885,11 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
             <span>Chống spam đa kênh</span>
           </button>
 
+          <button id="tbtn-donate" class="nav-item" onclick="switchTab('donate')">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+            <span>Duyệt Donate & Role</span>
+          </button>
+
           <button id="tbtn-publish" class="nav-item" onclick="switchTab('publish')">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></svg>
             <span>Đăng bài thủ công</span>
@@ -1073,6 +1078,62 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
 
             <div style="margin-top:26px; padding-top:20px; border-top:1px solid var(--border); display:flex; justify-content:flex-end;">
               <button class="btn-brand" onclick="saveCurrentGuildSettings()">Lưu cấu hình chống spam</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB DONATE: KÊNH CHECK-DONATE & ROLE DÂN ỦNG HỘ -->
+        <section id="panel-donate" class="hidden" style="max-width:780px;">
+          <div class="panel-card">
+            <h2 class="panel-title">Cấu hình kênh nhận ảnh Donate & Role Người ủng hộ</h2>
+            <p class="panel-desc">
+              Khi thành viên gửi ảnh chụp chuyển khoản vào kênh được chọn bên dưới, Bot sẽ tự động hiện nút <b>✅ Cấp Role Dân ủng hộ</b> để Admin bấm duyệt 1 chạm và gửi tin nhắn riêng (DM) cảm ơn. Nếu về sau kênh cũ bị xóa hoặc tạo lại kênh mới, bạn chỉ cần chọn lại tại đây.
+            </p>
+
+            <div id="donate-ch-missing" class="error-banner hidden" style="margin-top:18px; margin-bottom:0; border-color:rgba(255,159,28,0.45); background:rgba(255,159,28,0.1); color:#fcd34d;">
+              ⚠️ Kênh Check-donate đã lưu trước đó không còn tồn tại trên Discord (có thể đã bị xóa). Vui lòng chọn kênh mới bên dưới rồi bấm Lưu!
+            </div>
+
+            <div class="form-grid-2">
+              <div>
+                <label class="label" for="f-donate-ch">Kênh thành viên gửi ảnh Donate</label>
+                <div class="select-wrap">
+                  <select id="f-donate-ch"></select>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+                </div>
+              </div>
+
+              <div>
+                <label class="label" for="f-donate-role">Vai trò (Role) cấp khi bấm Duyệt</label>
+                <div class="select-wrap">
+                  <select id="f-donate-role"></select>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:26px; padding-top:20px; border-top:1px solid var(--border); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px;">
+              <span style="font-size:14px; color:var(--muted);">Áp dụng ngay lập tức & đồng bộ vĩnh viễn lên Cloudflare R2.</span>
+              <button class="btn-brand" onclick="saveCurrentGuildSettings()">Lưu cấu hình Donate</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h2 class="panel-title" style="margin-bottom:14px;">Mẫu thẻ Tin nhắn riêng (DM) gửi cho người ủng hộ</h2>
+            <div class="dc-surface">
+              <div class="dc-embed" style="box-shadow: inset 4px 0 0 0 #EA4828;">
+                <div style="color:#ffffff; font-weight:700; font-size:16px; margin-bottom:8px;">💖 Cảm ơn bạn đã đồng hành cùng Tạp Việt Hóa!</div>
+                <div class="dc-body">Chào <b>Thành viên</b>,
+
+Ban Quản Trị máy chủ đã xác nhận khoản ủng hộ của bạn và vừa gửi tặng bạn danh hiệu <b>Dân ủng hộ</b>!
+
+Sự đóng góp của bạn là nguồn động lực và kinh phí quý giá để đội ngũ duy trì máy chủ tải bản dịch cũng như thực hiện thêm nhiều dự án Việt hóa game mới cho cộng đồng.
+
+Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt thật trọn vẹn! 🥰
+
+<i>Chân thành cảm ơn,</i>
+<b>Đội ngũ Tạp Việt Hóa</b></div>
+              </div>
             </div>
           </div>
         </section>
@@ -1315,12 +1376,23 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
       populateGuildForms();
     }
 
-    function buildChannelOptions(channels, selectedId) {
-      const head = '<option value="">— Chưa chọn kênh —</option>';
+    function buildChannelOptions(channels, selectedId, emptyLabel) {
+      const head = '<option value="">' + escapeHtml(emptyLabel || '— Chưa chọn kênh —') + '</option>';
       const opts = channels
         .map((c) => {
           const sel = c.id === selectedId ? ' selected' : '';
           return '<option value="' + escapeHtml(c.id) + '"' + sel + '># ' + escapeHtml(c.name) + '</option>';
+        })
+        .join('');
+      return head + opts;
+    }
+
+    function buildRoleOptions(roles, selectedId) {
+      const head = '<option value="">— Tự động tìm / tạo Role "💖 Dân ủng hộ" —</option>';
+      const opts = (roles || [])
+        .map((r) => {
+          const sel = r.id === selectedId ? ' selected' : '';
+          return '<option value="' + escapeHtml(r.id) + '"' + sel + '>@ ' + escapeHtml(r.name) + '</option>';
         })
         .join('');
       return head + opts;
@@ -1334,6 +1406,17 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
       document.getElementById('f-new-ch').innerHTML = buildChannelOptions(d.channels, s.newChannelId);
       document.getElementById('f-upd-ch').innerHTML = buildChannelOptions(d.channels, s.updateChannelId);
       document.getElementById('f-modlog-ch').innerHTML = buildChannelOptions(d.channels, s.modLogChannelId);
+      document.getElementById('f-donate-ch').innerHTML = buildChannelOptions(
+        d.channels,
+        s.checkDonateChannelId,
+        '— Tự động dò kênh tên #check-donate —',
+      );
+      document.getElementById('f-donate-role').innerHTML = buildRoleOptions(d.roles, s.supporterRoleId);
+
+      const missingDonateCh =
+        Boolean(s.checkDonateChannelId) &&
+        !(d.channels || []).some((c) => c.id === s.checkDonateChannelId);
+      document.getElementById('donate-ch-missing').classList.toggle('hidden', !missingDonateCh);
 
       document.getElementById('f-ping').checked = Boolean(s.pingEveryone);
       document.getElementById('f-launcher-url').value = s.launcherUrl || '';
@@ -1401,6 +1484,8 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
           newChannelId: document.getElementById('f-new-ch').value,
           updateChannelId: document.getElementById('f-upd-ch').value,
           modLogChannelId: document.getElementById('f-modlog-ch').value,
+          checkDonateChannelId: document.getElementById('f-donate-ch').value,
+          supporterRoleId: document.getElementById('f-donate-role').value,
           pingEveryone: document.getElementById('f-ping').checked,
           launcherUrl: document.getElementById('f-launcher-url').value,
           libraryUrl: document.getElementById('f-library-url').value,
@@ -1429,7 +1514,7 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
     }
 
     function switchTab(tab) {
-      ['routing', 'antispam', 'publish', 'logs'].forEach((t) => {
+      ['routing', 'antispam', 'donate', 'publish', 'logs'].forEach((t) => {
         document.getElementById('panel-' + t).classList.toggle('hidden', t !== tab);
         document.getElementById('tbtn-' + t).classList.toggle('active', t === tab);
       });
