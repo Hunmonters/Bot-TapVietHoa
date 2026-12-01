@@ -169,11 +169,6 @@ export async function handleCheckDonateMessage(message: Message): Promise<void> 
   if (!isCheckDonateChannel(message, settings)) return;
   if (!hasImageAttachment(message)) return;
 
-  // Bỏ qua nếu chính Admin đăng ảnh thông báo/hướng dẫn trong kênh
-  if (message.member && canApproveDonation(message.member.permissions)) {
-    return;
-  }
-
   const approveBtn = new ButtonBuilder()
     .setCustomId(`${SUPPORTER_APPROVE_PREFIX}${message.author.id}`)
     .setLabel('Cấp Role Dân ủng hộ')
@@ -210,10 +205,13 @@ export async function handleSupporterButton(interaction: ButtonInteraction): Pro
   }
 
   if (interaction.customId.startsWith(SUPPORTER_DISMISS_PREFIX)) {
-    await interaction.update({
-      content: `⚪ Đã bỏ qua yêu cầu này (Xử lý bởi <@${interaction.user.id}>).`,
-      components: [],
-      allowedMentions: { parse: [] },
+    await interaction.deferUpdate();
+    await interaction.message.delete().catch(async () => {
+      await interaction.editReply({
+        content: `⚪ Đã bỏ qua yêu cầu này (Xử lý bởi <@${interaction.user.id}>).`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
     });
     return;
   }
