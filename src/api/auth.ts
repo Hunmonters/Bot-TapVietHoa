@@ -227,7 +227,7 @@ export function handleBotInviteRedirect(
     redirect_uri: redirectUri,
     response_type: 'code',
     scope: 'identify guilds bot applications.commands',
-    permissions: '274878163970',
+    permissions: '275146599426',
     state,
   });
 

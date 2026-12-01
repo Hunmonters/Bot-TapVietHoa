@@ -292,10 +292,12 @@ export async function publishUpdateTranslation(
       metaParts.push(`👥 **Thực hiện:** **${translatorName}**`);
     }
 
-    const descBlocks = [
-      `# [Cập Nhật] ${game.name} VIỆT HÓA`,
-      '• Đã cập nhật bản Việt hóa tương thích với phiên bản mới nhất trên Steam! 🔄\n• Các bạn mở **Tạp Việt Hóa Launcher** để cập nhật và trải nghiệm nhé!',
-    ];
+    const descBlocks = [`# [Cập Nhật] ${game.name} VIỆT HÓA`];
+    if (index === 0) {
+      descBlocks.push(
+        '• Đã cập nhật khớp với phiên bản Steam mới nhất — các bạn mở **Launcher** cập nhật lại để trải nghiệm trọn vẹn nhé 🥰',
+      );
+    }
     if (metaParts.length > 0) {
       descBlocks.push('', metaParts.join('   •   '));
     }
@@ -322,12 +324,11 @@ export async function publishUpdateTranslation(
   });
 
   const pingEveryone = payload.pingEveryone ?? settings.pingEveryone;
-  const row = buildLinkButtons(settings, payload.webUrl);
 
+  // Lệnh /update không đính kèm 2 nút Tải Launcher & Trang Web theo yêu cầu
   const sentMessage = await channel.send({
     content: pingEveryone ? '@everyone' : undefined,
     embeds,
-    components: [row],
     allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
   });
 

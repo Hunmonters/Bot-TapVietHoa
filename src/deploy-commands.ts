@@ -3,6 +3,7 @@ import { config, validateBotEnv } from './config.js';
 import { newCommandData } from './commands/new.js';
 import { updateCommandData } from './commands/update.js';
 import { setupCommandData } from './commands/setup.js';
+import { capRoleCommandData } from './commands/capRole.js';
 
 async function deployCommands(): Promise<void> {
   validateBotEnv();
@@ -11,6 +12,7 @@ async function deployCommands(): Promise<void> {
     newCommandData.toJSON(),
     updateCommandData.toJSON(),
     setupCommandData.toJSON(),
+    capRoleCommandData.toJSON(),
   ];
   const rest = new REST({ version: '10' }).setToken(config.discordToken);
 
@@ -25,7 +27,7 @@ async function deployCommands(): Promise<void> {
     await rest.put(Routes.applicationCommands(config.clientId), { body: commands });
   }
 
-  console.log('✅ Đăng ký lệnh Slash (/new, /update, /setup) thành công!');
+  console.log('✅ Đăng ký lệnh Slash (/new, /update, /setup, /cap-role) thành công!');
 }
 
 deployCommands().catch((error) => {

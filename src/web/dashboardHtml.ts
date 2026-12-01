@@ -1023,7 +1023,7 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
                 <div id="pv-footer" class="dc-footer">Tạp Việt Hóa • Việt Hóa Mới</div>
               </div>
 
-              <div class="dc-btns">
+              <div id="pv-btns" class="dc-btns">
                 <span class="dc-btn">⬇️ Tải app Launcher cài đặt ↗</span>
                 <span class="dc-btn">🌐 Trang game tapviethoa.online ↗</span>
               </div>
@@ -1456,18 +1456,21 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
       const desc = document.getElementById('pv-desc');
       const verCol = document.getElementById('pv-ver-col');
       const footer = document.getElementById('pv-footer');
+      const btns = document.getElementById('pv-btns');
 
       if (previewMode === 'new') {
         embed.style.boxShadow = 'inset 4px 0 0 0 ' + cNew;
         title.textContent = '[Hoàn Thành] The Escapists 2 VIỆT HÓA';
         desc.textContent = '• Các bạn tải về trải nghiệm tiếng Việt trọn vẹn nhé 🥰';
         verCol.style.display = 'inline';
+        btns.style.display = 'flex';
         footer.textContent = 'Tạp Việt Hóa • Việt Hóa Mới';
       } else {
         embed.style.boxShadow = 'inset 4px 0 0 0 ' + cUpd;
         title.textContent = '[Cập Nhật] The Escapists 2 VIỆT HÓA';
-        desc.textContent = '• Đã cập nhật bản Việt hóa tương thích với phiên bản mới nhất trên Steam! 🔄\\n• Các bạn mở Tạp Việt Hóa Launcher để cập nhật và trải nghiệm nhé!';
+        desc.textContent = '• Đã cập nhật khớp với phiên bản Steam mới nhất — các bạn mở Launcher cập nhật lại để trải nghiệm trọn vẹn nhé 🥰';
         verCol.style.display = 'none';
+        btns.style.display = 'none';
         footer.textContent = 'Tạp Việt Hóa • Cập Nhật Việt Hóa Theo Phiên Bản Steam';
       }
     }

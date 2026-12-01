@@ -7,14 +7,13 @@ import {
 } from 'discord.js';
 import { config } from '../config.js';
 import {
-  getDefaultPublisherGuildId,
   getGuildSettings,
   updateGuildSettings,
 } from '../services/settingsStore.js';
 
 export const setupCommandData = new SlashCommandBuilder()
   .setName('setup')
-  .setDescription('Cấu hình nhanh kênh đăng Việt hóa & kênh báo cáo chống spam cho máy chủ này')
+  .setDescription('Cấu hình nhanh kênh đăng Việt hóa, chống spam & kênh check-donate')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .setDMPermission(false)
   .addChannelOption((opt) =>
@@ -36,6 +35,19 @@ export const setupCommandData = new SlashCommandBuilder()
       .setName('kenh_bao_cao')
       .setDescription('Kênh nhận biên bản xử lý spam / tài khoản bị hack')
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+      .setRequired(false),
+  )
+  .addChannelOption((opt) =>
+    opt
+      .setName('kenh_check_donate')
+      .setDescription('Kênh thành viên gửi ảnh chuyển khoản ủng hộ (#check-donate)')
+      .addChannelTypes(ChannelType.GuildText)
+      .setRequired(false),
+  )
+  .addRoleOption((opt) =>
+    opt
+      .setName('role_ung_ho')
+      .setDescription('Vai trò cấp cho người ủng hộ (mặc định tự tìm Role Dân ủng hộ)')
       .setRequired(false),
   )
   .addBooleanOption((opt) =>
@@ -71,9 +83,13 @@ export async function executeSetupCommand(
   const chNew = interaction.options.getChannel('kenh_new');
   const chUpd = interaction.options.getChannel('kenh_update');
   const chLog = interaction.options.getChannel('kenh_bao_cao');
+  const chDonate = interaction.options.getChannel('kenh_check_donate');
+  const roleSupporter = interaction.options.getRole('role_ung_ho');
   const makeDefault = interaction.options.getBoolean('mac_dinh_publisher') ?? undefined;
 
-  const hasChanges = Boolean(chNew || chUpd || chLog || makeDefault !== undefined);
+  const hasChanges = Boolean(
+    chNew || chUpd || chLog || chDonate || roleSupporter || makeDefault !== undefined,
+  );
 
   const settings = hasChanges
     ? updateGuildSettings(
@@ -82,13 +98,17 @@ export async function executeSetupCommand(
           ...(chNew ? { newChannelId: chNew.id } : {}),
           ...(chUpd ? { updateChannelId: chUpd.id } : {}),
           ...(chLog ? { modLogChannelId: chLog.id } : {}),
+          ...(chDonate ? { checkDonateChannelId: chDonate.id } : {}),
+          ...(roleSupporter ? { supporterRoleId: roleSupporter.id } : {}),
         },
         makeDefault,
       )
     : getGuildSettings(interaction.guildId);
 
   const isDefaultPub = settings.receiveFromPublisher;
-  const fmtCh = (id: string) => (id ? `<#${id}>` : '_Chưa chọn_');
+  const fmtCh = (id: string, fallback = '_Chưa chọn_') => (id ? `<#${id}>` : fallback);
+  const fmtRole = (id: string) =>
+    id ? `<@&${id}>` : '_Tự động theo tên "Dân ủng hộ"_';
   const dashHint = config.dashboardBaseUrl
     ? `\n🌐 Bảng điều khiển Web: ${config.dashboardBaseUrl}`
     : '';
@@ -99,7 +119,9 @@ export async function executeSetupCommand(
       `• Kênh Việt hóa mới (\`/new\`): ${fmtCh(settings.newChannelId)}\n` +
       `• Kênh Cập nhật (\`/update\`): ${fmtCh(settings.updateChannelId)}\n` +
       `• Kênh Báo cáo Spam: ${fmtCh(settings.modLogChannelId)}\n` +
-      `• Nhận bài từ \`Team102_Publisher.exe\`: **${isDefaultPub ? 'Có (Mặc định)' : 'Không'}**\n` +
+      `• Kênh Check-donate: ${fmtCh(settings.checkDonateChannelId, '_Tự động tìm #check-donate_')}\n` +
+      `• Role Người ủng hộ: ${fmtRole(settings.supporterRoleId)}\n` +
+      `• Nhận bài từ \`Team102_Publisher.exe\`: **${isDefaultPub ? 'Có (Đang bật)' : 'Không'}**\n` +
       `• Chống spam đa kênh: **${settings.antiSpamEnabled ? `Bật (>= ${settings.spamChannelThreshold} kênh / ${settings.spamTimeWindowSeconds}s)` : 'Tắt'}**` +
       dashHint,
     flags: MessageFlags.Ephemeral,

@@ -8,6 +8,8 @@ export interface GuildSettings {
   newChannelId: string;
   updateChannelId: string;
   modLogChannelId: string;
+  checkDonateChannelId: string;
+  supporterRoleId: string;
   pingEveryone: boolean;
   launcherUrl: string;
   libraryUrl: string;
@@ -40,6 +42,9 @@ export interface PersistedBotState {
   incidents: SpamIncidentRecord[];
 }
 
+const TAP_VIET_HOA_GUILD_ID = '1552744171574657115';
+const TAP_VIET_HOA_CHECK_DONATE_ID = '1559960765287505960';
+
 function createDefaultGuildSettings(guildId: string, useEnvChannels = false): GuildSettings {
   return {
     guildId,
@@ -47,6 +52,9 @@ function createDefaultGuildSettings(guildId: string, useEnvChannels = false): Gu
     newChannelId: useEnvChannels ? config.newTranslationChannelId : '',
     updateChannelId: useEnvChannels ? config.updateTranslationChannelId : '',
     modLogChannelId: useEnvChannels ? config.modLogChannelId : '',
+    checkDonateChannelId:
+      guildId === TAP_VIET_HOA_GUILD_ID ? TAP_VIET_HOA_CHECK_DONATE_ID : '',
+    supporterRoleId: '',
     pingEveryone: config.defaultPingEveryone,
     launcherUrl: config.launcherUrl,
     libraryUrl: config.libraryUrl,
@@ -93,11 +101,15 @@ export async function initSettingsStore(): Promise<void> {
               ? g.receiveFromPublisher
               : parsed.defaultPublisherGuildId === gid;
 
+          const defaults = createDefaultGuildSettings(gid, false);
           loadedGuilds[gid] = {
-            ...createDefaultGuildSettings(gid, false),
+            ...defaults,
             ...g,
             guildId: gid,
             receiveFromPublisher: receive,
+            checkDonateChannelId:
+              g.checkDonateChannelId?.trim() || defaults.checkDonateChannelId,
+            supporterRoleId: g.supporterRoleId?.trim() || '',
           };
         }
 
@@ -123,10 +135,6 @@ export async function initSettingsStore(): Promise<void> {
   );
 }
 
-/**
- * Trả về danh sách toàn bộ các máy chủ đang bật "Nhận bài từ Team102_Publisher.exe".
- * Cho phép gửi đồng thời sang 1 hoặc nhiều máy chủ nếu người dùng bật công tắc ở nhiều máy chủ!
- */
 export function getPublisherTargetGuildIds(fallbackGuildId?: string): string[] {
   const enabled = Object.values(state.guilds)
     .filter((g) => g.receiveFromPublisher && Boolean(g.newChannelId || g.updateChannelId))
@@ -198,6 +206,14 @@ export function updateGuildSettings(
       patch.modLogChannelId !== undefined
         ? patch.modLogChannelId.trim()
         : current.modLogChannelId,
+    checkDonateChannelId:
+      patch.checkDonateChannelId !== undefined
+        ? patch.checkDonateChannelId.trim()
+        : current.checkDonateChannelId,
+    supporterRoleId:
+      patch.supporterRoleId !== undefined
+        ? patch.supporterRoleId.trim()
+        : current.supporterRoleId,
     pingEveryone:
       typeof patch.pingEveryone === 'boolean' ? patch.pingEveryone : current.pingEveryone,
     launcherUrl:

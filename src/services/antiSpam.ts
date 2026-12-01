@@ -44,6 +44,9 @@ setInterval(() => {
 function isMemberExempt(message: Message<true>, settings: GuildSettings): boolean {
   if (message.author.bot || message.webhookId) return true;
   if (message.guild.ownerId === message.author.id) return true;
+  if (settings.checkDonateChannelId && message.channelId === settings.checkDonateChannelId) {
+    return true;
+  }
   if (settings.spamExemptChannelIds.includes(message.channelId)) return true;
 
   const member = message.member;
