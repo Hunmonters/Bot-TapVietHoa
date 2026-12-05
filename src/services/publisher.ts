@@ -9,9 +9,13 @@ import {
 } from 'discord.js';
 import { hexToColorInt } from '../config.js';
 import {
+  findProgressCard,
   getDefaultPublisherGuildId,
   getGuildSettings,
   GuildSettings,
+  normalizeProjectKey,
+  removeProgressCard,
+  saveProgressCard,
 } from './settingsStore.js';
 import { extractSteamAppId, fetchSteamGameInfo } from './steam.js';
 
@@ -19,6 +23,7 @@ export const DEFAULT_TRANSLATOR_NAME = 'Tạp Việt Hóa';
 
 export interface NewTranslationPayload {
   guildId?: string;
+  gameId?: string;
   steamInput?: string;
   gameName?: string;
   coverImageUrl?: string;
@@ -29,6 +34,21 @@ export interface NewTranslationPayload {
   webUrl?: string;
   pingEveryone?: boolean;
   channelIdOverride?: string;
+}
+
+export interface ProgressTranslationPayload {
+  guildId?: string;
+  gameId?: string;
+  steamInput?: string;
+  gameName?: string;
+  coverImageUrl?: string;
+  progress: number;
+  expectedRelease?: string;
+  translator?: string;
+  notes?: string;
+  pingEveryone?: boolean;
+  channelIdOverride?: string;
+  action?: 'upsert' | 'remove';
 }
 
 export interface UpdateGameItemInput {
@@ -108,7 +128,14 @@ async function resolveTargetChannel(
     );
   }
 
-  const channel = await client.channels.fetch(channelId).catch(() => null);
+  const cached = client.channels.cache.get(channelId);
+  const channel =
+    cached &&
+    cached.isSendable() &&
+    (cached.type === ChannelType.GuildText || cached.type === ChannelType.GuildAnnouncement)
+      ? cached
+      : await client.channels.fetch(channelId).catch(() => null);
+
   if (
     !channel ||
     !channel.isSendable() ||
@@ -225,12 +252,268 @@ export async function publishNewTranslation(
     allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
   });
 
+  const extractedAppId = payload.steamInput ? extractSteamAppId(payload.steamInput) : null;
+  await completeMatchingProgressCard(client, settings, {
+    gameId: payload.gameId,
+    steamAppId: extractedAppId ?? undefined,
+    gameName: resolvedName,
+    coverImageUrl: resolvedCover,
+    translatorName,
+    releaseMessageUrl: sentMessage.url,
+  }).catch((err) => {
+    console.warn('[Publisher] Không thể cập nhật thẻ tiến độ sang hoàn thành:', err);
+  });
+
   return {
     messageId: sentMessage.id,
     messageUrl: sentMessage.url,
     channelId: sentMessage.channelId,
     guildId: settings.guildId,
     gameNames: [resolvedName],
+  };
+}
+
+export function buildProgressBar(percent: number): string {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const totalSlots = 10;
+  const filled = Math.round((clamped / 100) * totalSlots);
+  const fillBlock = clamped >= 100 ? '🟩' : '🟧';
+  return `${fillBlock.repeat(filled)}${'⬜'.repeat(totalSlots - filled)} **\`${clamped}%\`**`;
+}
+
+async function completeMatchingProgressCard(
+  client: Client,
+  settings: GuildSettings,
+  info: {
+    gameId?: string;
+    steamAppId?: string;
+    gameName: string;
+    coverImageUrl?: string;
+    translatorName: string;
+    releaseMessageUrl: string;
+  },
+): Promise<void> {
+  const card = findProgressCard(settings.guildId, {
+    gameId: info.gameId,
+    steamAppId: info.steamAppId,
+    gameName: info.gameName,
+  });
+  if (!card) return;
+
+  try {
+    const ch = await resolveTargetChannel(client, card.channelId, 'Tiến độ Việt hóa');
+    const msg = await ch.messages.fetch(card.messageId).catch(() => null);
+    if (msg) {
+      const cover = info.coverImageUrl || card.coverImageUrl;
+      const doneDesc = [
+        `# [Hoàn Thành 100%] ${info.gameName} VIỆT HÓA`,
+        '• Dự án Việt hóa đã hoàn thiện **100%** và chính thức phát hành cho cộng đồng 🥰',
+        '',
+        `📊 **Tiến độ:** ${buildProgressBar(100)}`,
+        `👥 **Thực hiện:** **${info.translatorName}**`,
+      ].join('\n');
+
+      const doneEmbed = new EmbedBuilder()
+        .setColor(hexToColorInt(settings.newEmbedColor, 0x2ecc71))
+        .setDescription(doneDesc)
+        .setFooter({ text: `${info.translatorName} • Đã Phát Hành Chính Thức` })
+        .setTimestamp();
+
+      if (isHttpUrl(cover)) {
+        doneEmbed.setImage(cover);
+      }
+
+      const jumpBtn = new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setLabel('Xem bài phát hành chính thức')
+        .setEmoji('📢')
+        .setURL(info.releaseMessageUrl);
+
+      const launcherBtn = new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setLabel('Tải app Launcher cài đặt')
+        .setEmoji('⬇️')
+        .setURL(settings.launcherUrl);
+
+      const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(jumpBtn, launcherBtn);
+
+      await msg.edit({
+        content: null,
+        embeds: [doneEmbed],
+        components: [actionRow],
+      });
+    }
+  } finally {
+    removeProgressCard(settings.guildId, card.key);
+  }
+}
+
+export async function publishTranslationProgress(
+  client: Client,
+  payload: ProgressTranslationPayload,
+): Promise<PublishResult & { updatedExisting: boolean }> {
+  const settings = resolveEffectiveGuildSettings(client, payload.guildId);
+  const extractedAppId = payload.steamInput ? extractSteamAppId(payload.steamInput) : null;
+
+  if (payload.action === 'remove') {
+    const card = findProgressCard(settings.guildId, {
+      gameId: payload.gameId,
+      steamAppId: extractedAppId ?? undefined,
+      gameName: payload.gameName,
+    });
+    if (card) {
+      const ch = await resolveTargetChannel(client, card.channelId, 'Tiến độ Việt hóa').catch(
+        () => null,
+      );
+      if (ch) {
+        const msg = await ch.messages.fetch(card.messageId).catch(() => null);
+        if (msg) await msg.delete().catch(() => null);
+      }
+      removeProgressCard(settings.guildId, card.key);
+    }
+    return {
+      messageId: card?.messageId || '',
+      messageUrl: '',
+      channelId: card?.channelId || settings.progressChannelId,
+      guildId: settings.guildId,
+      gameNames: payload.gameName ? [payload.gameName] : [],
+      updatedExisting: Boolean(card),
+    };
+  }
+
+  const channelId = payload.channelIdOverride || settings.progressChannelId;
+  const channel = await resolveTargetChannel(
+    client,
+    channelId,
+    'Tiến độ Việt hóa (/tien-do)',
+  );
+
+  let resolvedName = payload.gameName?.trim() ?? '';
+  let resolvedCover = payload.coverImageUrl?.trim() ?? '';
+  let steamAppId = extractedAppId ?? '';
+
+  if (payload.steamInput?.trim()) {
+    if (!resolvedName || !resolvedCover) {
+      const steamInfo = await fetchSteamGameInfo(payload.steamInput);
+      if (!resolvedName) resolvedName = steamInfo.name;
+      if (!resolvedCover) resolvedCover = steamInfo.headerImage;
+      if (!steamAppId) steamAppId = steamInfo.appId;
+    }
+  }
+
+  if (!resolvedName) {
+    throw new Error('Thiếu tên game (hãy cung cấp link Steam hợp lệ hoặc nhập tên game).');
+  }
+
+  const clampedPct = Math.max(0, Math.min(99, Math.round(Number(payload.progress) || 0)));
+  const translatorName = payload.translator?.trim() || DEFAULT_TRANSLATOR_NAME;
+  const expectedText = payload.expectedRelease?.trim() || 'Đang cập nhật';
+
+  const customNote =
+    payload.notes?.trim() ||
+    'Dự án đang được đội ngũ biên dịch & kiểm thử kỹ lưỡng trước khi ra mắt cộng đồng 🛠️';
+  const noteLines = customNote
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => (line.startsWith('•') || line.startsWith('-') ? line : `• ${line}`));
+
+  const descLines = [
+    `# [Đang Dịch] ${resolvedName} VIỆT HÓA`,
+    noteLines.join('\n'),
+    '',
+    `📊 **Tiến độ dịch thuật:** ${buildProgressBar(clampedPct)}`,
+    `📅 **Dự kiến ra mắt:** \`${expectedText}\`   •   👥 **Thực hiện:** **${translatorName}**`,
+  ].join('\n');
+
+  const embed = new EmbedBuilder()
+    .setColor(hexToColorInt(settings.progressEmbedColor, 0xea4828))
+    .setDescription(descLines)
+    .setFooter({ text: `${translatorName} • Tiến Độ Việt Hóa` })
+    .setTimestamp();
+
+  if (isHttpUrl(resolvedCover)) {
+    embed.setImage(resolvedCover);
+  }
+
+  const webBtn = new ButtonBuilder()
+    .setStyle(ButtonStyle.Link)
+    .setLabel('Theo dõi trên tapviethoa.online')
+    .setEmoji('🌐')
+    .setURL(settings.libraryUrl);
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(webBtn);
+
+  const existing = findProgressCard(settings.guildId, {
+    gameId: payload.gameId,
+    steamAppId: steamAppId || undefined,
+    gameName: resolvedName,
+  });
+
+  const projectKey =
+    (payload.gameId ? normalizeProjectKey(payload.gameId) : '') ||
+    (steamAppId ? `steam_${steamAppId}` : '') ||
+    normalizeProjectKey(resolvedName);
+
+  if (existing && existing.channelId === channel.id) {
+    const oldMsg = await channel.messages.fetch(existing.messageId).catch(() => null);
+    if (oldMsg) {
+      await oldMsg.edit({
+        embeds: [embed],
+        components: [row],
+      });
+
+      saveProgressCard(settings.guildId, {
+        key: existing.key,
+        gameName: resolvedName,
+        steamAppId: steamAppId || existing.steamAppId,
+        channelId: channel.id,
+        messageId: oldMsg.id,
+        progress: clampedPct,
+        expectedRelease: expectedText,
+        translator: translatorName,
+        coverImageUrl: resolvedCover || existing.coverImageUrl,
+        updatedAt: new Date().toISOString(),
+      });
+
+      return {
+        messageId: oldMsg.id,
+        messageUrl: oldMsg.url,
+        channelId: oldMsg.channelId,
+        guildId: settings.guildId,
+        gameNames: [resolvedName],
+        updatedExisting: true,
+      };
+    }
+  }
+
+  const pingEveryone = Boolean(payload.pingEveryone);
+  const sentMsg = await channel.send({
+    content: pingEveryone ? '@everyone' : undefined,
+    embeds: [embed],
+    components: [row],
+    allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
+  });
+
+  saveProgressCard(settings.guildId, {
+    key: existing?.key || projectKey,
+    gameName: resolvedName,
+    steamAppId: steamAppId || undefined,
+    channelId: sentMsg.channelId,
+    messageId: sentMsg.id,
+    progress: clampedPct,
+    expectedRelease: expectedText,
+    translator: translatorName,
+    coverImageUrl: resolvedCover || undefined,
+    updatedAt: new Date().toISOString(),
+  });
+
+  return {
+    messageId: sentMsg.id,
+    messageUrl: sentMsg.url,
+    channelId: sentMsg.channelId,
+    guildId: settings.guildId,
+    gameNames: [resolvedName],
+    updatedExisting: false,
   };
 }
 

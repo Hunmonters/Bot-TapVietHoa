@@ -943,6 +943,14 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                   </div>
                 </div>
+
+                <div style="grid-column: 1 / -1;">
+                  <label class="label" for="f-prog-ch">Kênh Tiến độ Việt hóa đang thực hiện (/tien-do)</label>
+                  <div class="select-wrap">
+                    <select id="f-prog-ch"></select>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+                  </div>
+                </div>
               </div>
 
               <div class="split-row" style="margin-top:24px; padding-top:20px; border-top:1px solid var(--border);">
@@ -985,6 +993,13 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
                     <input id="f-clr-upd-hex" type="text" readonly class="mono tabular" style="width:130px;" />
                   </div>
                 </div>
+                <div>
+                  <label class="label">Màu dải Tiến độ (/tien-do)</label>
+                  <div style="display:flex; align-items:center; gap:10px;">
+                    <input id="f-clr-prog" type="color" oninput="updatePreview()" />
+                    <input id="f-clr-prog-hex" type="text" readonly class="mono tabular" style="width:130px;" />
+                  </div>
+                </div>
               </div>
 
               <div style="margin-top:26px; padding-top:20px; border-top:1px solid var(--border); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px;">
@@ -1001,6 +1016,7 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
               <div class="segmented">
                 <button id="pvmode-new" class="seg-btn active" onclick="setPreviewMode('new')">Mẫu /new</button>
                 <button id="pvmode-upd" class="seg-btn" onclick="setPreviewMode('update')">Mẫu /update</button>
+                <button id="pvmode-prog" class="seg-btn" onclick="setPreviewMode('progress')">Mẫu /tien-do</button>
               </div>
             </div>
 
@@ -1149,12 +1165,26 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
               <div class="segmented">
                 <button id="pubbtn-new" class="seg-btn active" onclick="setWebPubType('new')">Việt hóa mới (/new)</button>
                 <button id="pubbtn-upd" class="seg-btn" onclick="setWebPubType('update')">Cập nhật (/update)</button>
+                <button id="pubbtn-prog" class="seg-btn" onclick="setWebPubType('progress')">Tiến độ (/tien-do)</button>
               </div>
             </div>
 
             <div>
               <label id="pub-steam-label" class="label" for="pub-steam">Đường dẫn cửa hàng Steam hoặc mã App ID</label>
               <textarea id="pub-steam" rows="3" class="mono" placeholder="https://store.steampowered.com/app/641990/The_Escapists_2/"></textarea>
+            </div>
+
+            <div id="pub-prog-extras" class="hidden">
+              <div class="form-grid-2">
+                <div>
+                  <label class="label" for="pub-progress-pct">Tiến độ dịch thuật (0 - 99%)</label>
+                  <input id="pub-progress-pct" type="number" min="0" max="99" value="50" class="mono tabular" />
+                </div>
+                <div>
+                  <label class="label" for="pub-expected">Dự kiến ra mắt (Tùy chọn)</label>
+                  <input id="pub-expected" type="text" placeholder="VD: Tháng 12/2026" />
+                </div>
+              </div>
             </div>
 
             <div id="pub-new-extras">
@@ -1405,6 +1435,7 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
       document.getElementById('f-default-pub').checked = Boolean(d.isDefaultPublisher);
       document.getElementById('f-new-ch').innerHTML = buildChannelOptions(d.channels, s.newChannelId);
       document.getElementById('f-upd-ch').innerHTML = buildChannelOptions(d.channels, s.updateChannelId);
+      document.getElementById('f-prog-ch').innerHTML = buildChannelOptions(d.channels, s.progressChannelId);
       document.getElementById('f-modlog-ch').innerHTML = buildChannelOptions(d.channels, s.modLogChannelId);
       document.getElementById('f-donate-ch').innerHTML = buildChannelOptions(
         d.channels,
@@ -1423,6 +1454,7 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
       document.getElementById('f-library-url').value = s.libraryUrl || '';
       document.getElementById('f-clr-new').value = (s.newEmbedColor || '#2ECC71').toLowerCase();
       document.getElementById('f-clr-upd').value = (s.updateEmbedColor || '#3B82F6').toLowerCase();
+      document.getElementById('f-clr-prog').value = (s.progressEmbedColor || '#EA4828').toLowerCase();
 
       document.getElementById('f-antispam-on').checked = Boolean(s.antiSpamEnabled);
       document.getElementById('f-spam-thresh').value = s.spamChannelThreshold;
@@ -1483,6 +1515,7 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
         settings: {
           newChannelId: document.getElementById('f-new-ch').value,
           updateChannelId: document.getElementById('f-upd-ch').value,
+          progressChannelId: document.getElementById('f-prog-ch').value,
           modLogChannelId: document.getElementById('f-modlog-ch').value,
           checkDonateChannelId: document.getElementById('f-donate-ch').value,
           supporterRoleId: document.getElementById('f-donate-role').value,
@@ -1491,6 +1524,7 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
           libraryUrl: document.getElementById('f-library-url').value,
           newEmbedColor: document.getElementById('f-clr-new').value,
           updateEmbedColor: document.getElementById('f-clr-upd').value,
+          progressEmbedColor: document.getElementById('f-clr-prog').value,
           antiSpamEnabled: document.getElementById('f-antispam-on').checked,
           spamChannelThreshold: Number(document.getElementById('f-spam-thresh').value),
           spamTimeWindowSeconds: Number(document.getElementById('f-spam-win').value),
@@ -1524,17 +1558,22 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
       previewMode = mode;
       document.getElementById('pvmode-new').classList.toggle('active', mode === 'new');
       document.getElementById('pvmode-upd').classList.toggle('active', mode === 'update');
+      document.getElementById('pvmode-prog').classList.toggle('active', mode === 'progress');
       updatePreview();
     }
 
     function updatePreview() {
       const cNew = document.getElementById('f-clr-new').value || '#2ecc71';
       const cUpd = document.getElementById('f-clr-upd').value || '#3b82f6';
+      const cProg = document.getElementById('f-clr-prog').value || '#ea4828';
       document.getElementById('f-clr-new-hex').value = cNew.toUpperCase();
       document.getElementById('f-clr-upd-hex').value = cUpd.toUpperCase();
+      document.getElementById('f-clr-prog-hex').value = cProg.toUpperCase();
 
       document.getElementById('pv-ping').style.display =
-        document.getElementById('f-ping').checked ? 'inline-block' : 'none';
+        previewMode !== 'progress' && document.getElementById('f-ping').checked
+          ? 'inline-block'
+          : 'none';
 
       const embed = document.getElementById('pv-embed');
       const title = document.getElementById('pv-title');
@@ -1550,6 +1589,13 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
         verCol.style.display = 'inline';
         btns.style.display = 'flex';
         footer.textContent = 'Tạp Việt Hóa • Việt Hóa Mới';
+      } else if (previewMode === 'progress') {
+        embed.style.boxShadow = 'inset 4px 0 0 0 ' + cProg;
+        title.textContent = '[Đang Dịch] The Escapists 2 VIỆT HÓA';
+        desc.textContent = '📊 Tiến độ: 🟧🟧🟧🟧🟧🟧⬜⬜⬜⬜ 65%  •  📅 Dự kiến: Tháng 12/2026';
+        verCol.style.display = 'none';
+        btns.style.display = 'flex';
+        footer.textContent = 'Tạp Việt Hóa • Tiến Độ Việt Hóa';
       } else {
         embed.style.boxShadow = 'inset 4px 0 0 0 ' + cUpd;
         title.textContent = '[Cập Nhật] The Escapists 2 VIỆT HÓA';
@@ -1564,11 +1610,13 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
       webPubType = type;
       document.getElementById('pubbtn-new').classList.toggle('active', type === 'new');
       document.getElementById('pubbtn-upd').classList.toggle('active', type === 'update');
-      document.getElementById('pub-new-extras').classList.toggle('hidden', type !== 'new');
+      document.getElementById('pubbtn-prog').classList.toggle('active', type === 'progress');
+      document.getElementById('pub-new-extras').classList.toggle('hidden', type === 'update');
+      document.getElementById('pub-prog-extras').classList.toggle('hidden', type !== 'progress');
       document.getElementById('pub-steam-label').textContent =
-        type === 'new'
-          ? 'Đường dẫn cửa hàng Steam hoặc mã App ID'
-          : 'Danh sách đường dẫn Steam (mỗi dòng 1 game, tối đa 10)';
+        type === 'update'
+          ? 'Danh sách đường dẫn Steam (mỗi dòng 1 game, tối đa 10)'
+          : 'Đường dẫn cửa hàng Steam hoặc mã App ID';
     }
 
     async function submitWebPublish() {
@@ -1593,6 +1641,8 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
             buildId: document.getElementById('pub-buildid').value.trim(),
             version: document.getElementById('pub-version').value.trim(),
             notes: document.getElementById('pub-notes').value.trim(),
+            progress: Number(document.getElementById('pub-progress-pct').value),
+            expectedRelease: document.getElementById('pub-expected').value.trim(),
           }),
         });
         const data = await res.json();

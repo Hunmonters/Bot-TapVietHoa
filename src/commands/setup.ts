@@ -32,6 +32,13 @@ export const setupCommandData = new SlashCommandBuilder()
   )
   .addChannelOption((opt) =>
     opt
+      .setName('kenh_tien_do')
+      .setDescription('Kênh đăng & cập nhật thẻ Tiến Độ Việt Hóa (/tien-do)')
+      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+      .setRequired(false),
+  )
+  .addChannelOption((opt) =>
+    opt
       .setName('kenh_bao_cao')
       .setDescription('Kênh nhận biên bản xử lý spam / tài khoản bị hack')
       .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
@@ -82,13 +89,14 @@ export async function executeSetupCommand(
 
   const chNew = interaction.options.getChannel('kenh_new');
   const chUpd = interaction.options.getChannel('kenh_update');
+  const chProg = interaction.options.getChannel('kenh_tien_do');
   const chLog = interaction.options.getChannel('kenh_bao_cao');
   const chDonate = interaction.options.getChannel('kenh_check_donate');
   const roleSupporter = interaction.options.getRole('role_ung_ho');
   const makeDefault = interaction.options.getBoolean('mac_dinh_publisher') ?? undefined;
 
   const hasChanges = Boolean(
-    chNew || chUpd || chLog || chDonate || roleSupporter || makeDefault !== undefined,
+    chNew || chUpd || chProg || chLog || chDonate || roleSupporter || makeDefault !== undefined,
   );
 
   const settings = hasChanges
@@ -97,6 +105,7 @@ export async function executeSetupCommand(
         {
           ...(chNew ? { newChannelId: chNew.id } : {}),
           ...(chUpd ? { updateChannelId: chUpd.id } : {}),
+          ...(chProg ? { progressChannelId: chProg.id } : {}),
           ...(chLog ? { modLogChannelId: chLog.id } : {}),
           ...(chDonate ? { checkDonateChannelId: chDonate.id } : {}),
           ...(roleSupporter ? { supporterRoleId: roleSupporter.id } : {}),
@@ -118,6 +127,7 @@ export async function executeSetupCommand(
       `${hasChanges ? '✅ **Đã lưu nóng cấu hình cho máy chủ này!**' : '⚙️ **Cấu hình hiện tại của máy chủ:**'}\n` +
       `• Kênh Việt hóa mới (\`/new\`): ${fmtCh(settings.newChannelId)}\n` +
       `• Kênh Cập nhật (\`/update\`): ${fmtCh(settings.updateChannelId)}\n` +
+      `• Kênh Tiến độ (\`/tien-do\`): ${fmtCh(settings.progressChannelId)}\n` +
       `• Kênh Báo cáo Spam: ${fmtCh(settings.modLogChannelId)}\n` +
       `• Kênh Check-donate: ${fmtCh(settings.checkDonateChannelId, '_Tự động tìm #check-donate_')}\n` +
       `• Role Người ủng hộ: ${fmtRole(settings.supporterRoleId)}\n` +

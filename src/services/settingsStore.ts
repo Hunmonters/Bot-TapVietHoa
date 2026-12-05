@@ -2,11 +2,25 @@ import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { isR2Configured, readStateJson, writeStateJson } from './r2Storage.js';
 
+export interface ProgressCardRecord {
+  key: string;
+  gameName: string;
+  steamAppId?: string;
+  channelId: string;
+  messageId: string;
+  progress: number;
+  expectedRelease?: string;
+  translator?: string;
+  coverImageUrl?: string;
+  updatedAt: string;
+}
+
 export interface GuildSettings {
   guildId: string;
   receiveFromPublisher: boolean;
   newChannelId: string;
   updateChannelId: string;
+  progressChannelId: string;
   modLogChannelId: string;
   checkDonateChannelId: string;
   supporterRoleId: string;
@@ -16,11 +30,13 @@ export interface GuildSettings {
   libraryUrl: string;
   newEmbedColor: string;
   updateEmbedColor: string;
+  progressEmbedColor: string;
   antiSpamEnabled: boolean;
   spamChannelThreshold: number;
   spamTimeWindowSeconds: number;
   spamExemptRoleIds: string[];
   spamExemptChannelIds: string[];
+  progressCards?: Record<string, ProgressCardRecord>;
 }
 
 export interface SpamIncidentRecord {
@@ -52,6 +68,7 @@ function createDefaultGuildSettings(guildId: string, useEnvChannels = false): Gu
     receiveFromPublisher: useEnvChannels,
     newChannelId: useEnvChannels ? config.newTranslationChannelId : '',
     updateChannelId: useEnvChannels ? config.updateTranslationChannelId : '',
+    progressChannelId: useEnvChannels ? config.progressTranslationChannelId : '',
     modLogChannelId: useEnvChannels ? config.modLogChannelId : '',
     checkDonateChannelId:
       guildId === TAP_VIET_HOA_GUILD_ID ? TAP_VIET_HOA_CHECK_DONATE_ID : '',
@@ -61,11 +78,13 @@ function createDefaultGuildSettings(guildId: string, useEnvChannels = false): Gu
     libraryUrl: config.libraryUrl,
     newEmbedColor: config.newEmbedColorHex,
     updateEmbedColor: config.updateEmbedColorHex,
+    progressEmbedColor: config.progressEmbedColorHex,
     antiSpamEnabled: true,
     spamChannelThreshold: config.spamChannelThreshold,
     spamTimeWindowSeconds: config.spamTimeWindowSeconds,
     spamExemptRoleIds: [...config.spamExemptRoleIds],
     spamExemptChannelIds: [...config.spamExemptChannelIds],
+    progressCards: {},
   };
 }
 
@@ -111,6 +130,10 @@ export async function initSettingsStore(): Promise<void> {
             checkDonateChannelId:
               g.checkDonateChannelId?.trim() || defaults.checkDonateChannelId,
             supporterRoleId: g.supporterRoleId?.trim() || '',
+            progressChannelId: g.progressChannelId?.trim() || '',
+            progressEmbedColor: g.progressEmbedColor?.trim() || defaults.progressEmbedColor,
+            progressCards:
+              g.progressCards && typeof g.progressCards === 'object' ? g.progressCards : {},
           };
         }
 
@@ -138,13 +161,17 @@ export async function initSettingsStore(): Promise<void> {
 
 export function getPublisherTargetGuildIds(fallbackGuildId?: string): string[] {
   const enabled = Object.values(state.guilds)
-    .filter((g) => g.receiveFromPublisher && Boolean(g.newChannelId || g.updateChannelId))
+    .filter(
+      (g) =>
+        g.receiveFromPublisher &&
+        Boolean(g.newChannelId || g.updateChannelId || g.progressChannelId),
+    )
     .map((g) => g.guildId);
 
   if (enabled.length > 0) return enabled;
 
   const anyConfigured = Object.values(state.guilds)
-    .filter((g) => Boolean(g.newChannelId || g.updateChannelId))
+    .filter((g) => Boolean(g.newChannelId || g.updateChannelId || g.progressChannelId))
     .map((g) => g.guildId);
 
   if (anyConfigured.length > 0) return [anyConfigured[0]];
@@ -203,6 +230,10 @@ export function updateGuildSettings(
       patch.updateChannelId !== undefined
         ? patch.updateChannelId.trim()
         : current.updateChannelId,
+    progressChannelId:
+      patch.progressChannelId !== undefined
+        ? patch.progressChannelId.trim()
+        : current.progressChannelId,
     modLogChannelId:
       patch.modLogChannelId !== undefined
         ? patch.modLogChannelId.trim()
@@ -227,6 +258,10 @@ export function updateGuildSettings(
       patch.libraryUrl?.trim() ? patch.libraryUrl.trim() : current.libraryUrl,
     newEmbedColor: normalizeHex(patch.newEmbedColor, current.newEmbedColor),
     updateEmbedColor: normalizeHex(patch.updateEmbedColor, current.updateEmbedColor),
+    progressEmbedColor: normalizeHex(
+      patch.progressEmbedColor,
+      current.progressEmbedColor || config.progressEmbedColorHex,
+    ),
     antiSpamEnabled:
       typeof patch.antiSpamEnabled === 'boolean'
         ? patch.antiSpamEnabled
@@ -271,4 +306,72 @@ export function recordSpamIncident(
 
 export function getGuildIncidents(guildId: string): SpamIncidentRecord[] {
   return state.incidents.filter((item) => item.guildId === guildId);
+}
+
+export function normalizeProjectKey(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+}
+
+export function findProgressCard(
+  guildId: string,
+  candidates: { gameId?: string; steamAppId?: string; gameName?: string },
+): ProgressCardRecord | undefined {
+  const settings = getGuildSettings(guildId);
+  const cards = settings.progressCards || {};
+
+  const keysToTry = [
+    candidates.gameId ? normalizeProjectKey(candidates.gameId) : '',
+    candidates.steamAppId ? `steam_${candidates.steamAppId.trim()}` : '',
+    candidates.gameName ? normalizeProjectKey(candidates.gameName) : '',
+  ].filter(Boolean);
+
+  for (const k of keysToTry) {
+    if (cards[k]) return cards[k];
+  }
+
+  for (const record of Object.values(cards)) {
+    if (
+      candidates.steamAppId &&
+      record.steamAppId &&
+      record.steamAppId === candidates.steamAppId.trim()
+    ) {
+      return record;
+    }
+    if (
+      candidates.gameName &&
+      normalizeProjectKey(record.gameName) === normalizeProjectKey(candidates.gameName)
+    ) {
+      return record;
+    }
+  }
+  return undefined;
+}
+
+export function saveProgressCard(guildId: string, card: ProgressCardRecord): void {
+  const current = getGuildSettings(guildId);
+  const nextCards = { ...(current.progressCards || {}), [card.key]: card };
+  state.guilds[guildId] = {
+    ...current,
+    progressCards: nextCards,
+  };
+  schedulePersist();
+}
+
+export function removeProgressCard(guildId: string, key: string): void {
+  const current = getGuildSettings(guildId);
+  if (!current.progressCards || !current.progressCards[key]) return;
+  const nextCards = { ...current.progressCards };
+  delete nextCards[key];
+  state.guilds[guildId] = {
+    ...current,
+    progressCards: nextCards,
+  };
+  schedulePersist();
 }

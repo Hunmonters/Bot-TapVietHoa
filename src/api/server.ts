@@ -15,6 +15,7 @@ import {
 import {
   extractSteamInputsFromText,
   publishNewTranslation,
+  publishTranslationProgress,
   publishUpdateTranslation,
   UpdateGameItemInput,
 } from '../services/publisher.js';
@@ -423,6 +424,20 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
             return;
           }
 
+          if (pubType === 'progress') {
+            const rawPct = Number(body.progress ?? 50);
+            const result = await publishTranslationProgress(client, {
+              guildId: targetGuildId,
+              steamInput: steamRaw,
+              gameName: asOptionalString(body.gameName),
+              progress: Number.isNaN(rawPct) ? 50 : rawPct,
+              expectedRelease: asOptionalString(body.expectedRelease),
+              notes: asOptionalString(body.notes),
+            });
+            sendJson(res, 200, { ok: true, ...result });
+            return;
+          }
+
           const result = await publishNewTranslation(client, {
             guildId: targetGuildId,
             steamInput: steamRaw,
@@ -446,13 +461,25 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
       return;
     }
 
-    if (!client?.isReady()) {
+    // Nếu Render vừa thức dậy khỏi chế độ ngủ đông, chờ tối đa 25 giây để Discord WebSocket hoàn tất kết nối thay vì báo lỗi 503 ngay
+    let readyClient = getClient();
+    if (!readyClient?.isReady()) {
+      const deadline = Date.now() + 25_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 400));
+        readyClient = getClient();
+        if (readyClient?.isReady()) break;
+      }
+    }
+
+    if (!readyClient?.isReady()) {
       sendJson(res, 503, {
         ok: false,
-        error: 'Bot Discord đang khởi động, vui lòng thử lại sau vài giây.',
+        error: 'Bot Discord đang khởi động kết nối tới Discord, vui lòng thử lại sau vài giây.',
       });
       return;
     }
+    const activeBot = readyClient;
 
     try {
       if (method === 'POST' && url.pathname === '/api/publish/new') {
@@ -465,8 +492,8 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
         const explicitGuild = asOptionalString(body.guildId);
         const targetGuilds = explicitGuild
           ? [explicitGuild]
-          : getPublisherTargetGuildIds(client.guilds.cache.first()?.id).filter((id) =>
-              client.guilds.cache.has(id),
+          : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
+              activeBot.guilds.cache.has(id),
             );
 
         if (targetGuilds.length === 0) {
@@ -477,8 +504,9 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
 
         const outcomes = await Promise.allSettled(
           targetGuilds.map((gid) =>
-            publishNewTranslation(client, {
+            publishNewTranslation(activeBot, {
               guildId: gid,
+              gameId: asOptionalString(body.gameId),
               steamInput,
               gameName: asOptionalString(body.gameName),
               coverImageUrl: asOptionalString(body.coverImageUrl),
@@ -555,8 +583,8 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
         const explicitGuild = asOptionalString(body.guildId);
         const targetGuilds = explicitGuild
           ? [explicitGuild]
-          : getPublisherTargetGuildIds(client.guilds.cache.first()?.id).filter((id) =>
-              client.guilds.cache.has(id),
+          : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
+              activeBot.guilds.cache.has(id),
             );
 
         if (targetGuilds.length === 0) {
@@ -567,7 +595,7 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
 
         const outcomes = await Promise.allSettled(
           targetGuilds.map((gid) =>
-            publishUpdateTranslation(client, {
+            publishUpdateTranslation(activeBot, {
               guildId: gid,
               games,
               translator: asOptionalString(body.translator),
@@ -590,6 +618,71 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
             outcomes[0]?.status === 'rejected'
               ? String(outcomes[0].reason?.message || outcomes[0].reason)
               : 'Không thể gửi bài cập nhật';
+          throw new Error(firstErr);
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          ...fulfilled[0].value,
+          publishedCount: fulfilled.length,
+        });
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/publish/progress') {
+        const body = await readJsonBody(req);
+        const steamInput =
+          asOptionalString(body.steamUrl) ||
+          asOptionalString(body.steamAppId) ||
+          asOptionalString(body.steam);
+        const rawProgress = Number(body.progress ?? 50);
+        const actionRaw = asOptionalString(body.action);
+        const action = actionRaw === 'remove' ? 'remove' : 'upsert';
+
+        const explicitGuild = asOptionalString(body.guildId);
+        const targetGuilds = explicitGuild
+          ? [explicitGuild]
+          : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
+              activeBot.guilds.cache.has(id),
+            );
+
+        if (targetGuilds.length === 0) {
+          throw new Error(
+            'Chưa có máy chủ nào bật "Nhận bài từ Team102_Publisher.exe". Hãy bật công tắc này trong trang Web Quản Trị.',
+          );
+        }
+
+        const outcomes = await Promise.allSettled(
+          targetGuilds.map((gid) =>
+            publishTranslationProgress(activeBot, {
+              guildId: gid,
+              gameId: asOptionalString(body.gameId),
+              steamInput,
+              gameName: asOptionalString(body.gameName),
+              coverImageUrl: asOptionalString(body.coverImageUrl),
+              progress: Number.isNaN(rawProgress) ? 50 : rawProgress,
+              expectedRelease: asOptionalString(body.expectedRelease),
+              translator: asOptionalString(body.translator),
+              notes: asOptionalString(body.notes),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
+              channelIdOverride: asOptionalString(body.channelId),
+              action,
+            }),
+          ),
+        );
+
+        const fulfilled = outcomes.filter(
+          (
+            o,
+          ): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishTranslationProgress>>> =>
+            o.status === 'fulfilled',
+        );
+
+        if (fulfilled.length === 0) {
+          const firstErr =
+            outcomes[0]?.status === 'rejected'
+              ? String(outcomes[0].reason?.message || outcomes[0].reason)
+              : 'Không thể đồng bộ thẻ tiến độ Việt hóa';
           throw new Error(firstErr);
         }
 

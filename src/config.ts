@@ -47,6 +47,7 @@ export const config = {
 
   newTranslationChannelId: process.env.NEW_TRANSLATION_CHANNEL_ID?.trim() ?? '',
   updateTranslationChannelId: process.env.UPDATE_TRANSLATION_CHANNEL_ID?.trim() ?? '',
+  progressTranslationChannelId: process.env.PROGRESS_TRANSLATION_CHANNEL_ID?.trim() ?? '',
   modLogChannelId: process.env.MOD_LOG_CHANNEL_ID?.trim() || '1576210942281257191',
 
   launcherUrl:
@@ -57,6 +58,7 @@ export const config = {
   defaultPingEveryone: parseBoolean(process.env.DEFAULT_PING_EVERYONE, true),
   newEmbedColorHex: parseHexColorString(process.env.NEW_EMBED_COLOR, '#2ECC71'),
   updateEmbedColorHex: parseHexColorString(process.env.UPDATE_EMBED_COLOR, '#3B82F6'),
+  progressEmbedColorHex: parseHexColorString(process.env.PROGRESS_EMBED_COLOR, '#EA4828'),
 
   spamChannelThreshold: parsePositiveInt(process.env.SPAM_CHANNEL_THRESHOLD, 3),
   spamTimeWindowSeconds: parsePositiveInt(process.env.SPAM_TIME_WINDOW_SECONDS, 15),
