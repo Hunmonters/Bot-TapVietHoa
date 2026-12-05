@@ -151,13 +151,16 @@ function userCanManageGuild(
   return false;
 }
 
-export function startPublisherApiServer(getClient: () => Client | null): Server {
+export function startPublisherApiServer(
+  getClient: () => Client | null,
+  getLoginDiag?: () => { attempts: number; lastError: string },
+): Server {
   const server = http.createServer(async (req, res) => {
     const method = req.method || 'GET';
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const client = getClient();
 
-    // 1. Health check cho UptimeRobot (HEAD /, GET/HEAD /api/health)
+    // 1. Health check cho UptimeRobot / cron-job.org (HEAD /, GET/HEAD /api/health)
     if (
       (method === 'HEAD' && (url.pathname === '/' || url.pathname === '/api/health')) ||
       (method === 'GET' && url.pathname === '/api/health')
@@ -167,10 +170,13 @@ export function startPublisherApiServer(getClient: () => Client | null): Server 
         res.end();
         return;
       }
+      const diag = getLoginDiag ? getLoginDiag() : { attempts: 0, lastError: '' };
       sendJson(res, 200, {
         ok: true,
         botReady: Boolean(client?.isReady()),
         botTag: client?.user?.tag ?? null,
+        loginAttempts: diag.attempts,
+        lastLoginError: diag.lastError || undefined,
       });
       return;
     }

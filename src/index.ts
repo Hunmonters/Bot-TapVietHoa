@@ -250,19 +250,45 @@ function startRenderKeepAlive(): void {
   timer.unref();
 }
 
-async function loginWithRetry(initialIntentsWithContent: boolean): Promise<Client> {
+let lastLoginError = '';
+let loginAttempts = 0;
+
+export function getBotLoginDiagnostics(): { attempts: number; lastError: string } {
+  return { attempts: loginAttempts, lastError: lastLoginError };
+}
+
+async function loginWithRetry(
+  initialIntentsWithContent: boolean,
+  onClientCreated: (c: Client | null) => void,
+): Promise<Client> {
   let includeContent = initialIntentsWithContent;
-  let attempt = 0;
 
   while (true) {
-    attempt += 1;
+    loginAttempts += 1;
     const client = createBotClient(includeContent);
+    onClientCreated(client);
     try {
-      await client.login(config.discordToken);
+      await Promise.race([
+        client.login(config.discordToken),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                new Error(
+                  'Quá thời gian đăng nhập Discord (25s) — có thể IP dùng chung của Render Free đang bị Discord 429 tạm thời.',
+                ),
+              ),
+            25_000,
+          ),
+        ),
+      ]);
+      lastLoginError = '';
       return client;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
+      lastLoginError = msg.slice(0, 220);
       client.destroy();
+      onClientCreated(null);
 
       if (includeContent && msg.includes('Used disallowed intents')) {
         includeContent = false;
@@ -273,9 +299,9 @@ async function loginWithRetry(initialIntentsWithContent: boolean): Promise<Clien
         throw error;
       }
 
-      const delaySec = Math.min(60, 5 * attempt);
+      const delaySec = Math.min(30, 6 * loginAttempts);
       console.error(
-        `⚠️ Đăng nhập Discord lần #${attempt} gặp sự cố (${msg}). Thử lại sau ${delaySec}s...`,
+        `⚠️ Đăng nhập Discord lần #${loginAttempts} gặp sự cố (${msg}). Thử lại sau ${delaySec}s...`,
       );
       await new Promise((resolve) => setTimeout(resolve, delaySec * 1000));
     }
@@ -294,14 +320,16 @@ async function bootstrap(): Promise<void> {
   let activeClient: Client | null = null;
 
   if (config.enablePublisherApi) {
-    startPublisherApiServer(() => activeClient);
+    startPublisherApiServer(() => activeClient, getBotLoginDiagnostics);
   }
 
   startRenderKeepAlive();
 
   await initSettingsStore();
 
-  activeClient = await loginWithRetry(true);
+  activeClient = await loginWithRetry(true, (c) => {
+    activeClient = c;
+  });
 }
 
 bootstrap().catch((error) => {

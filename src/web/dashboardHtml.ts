@@ -1305,7 +1305,16 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
         document.getElementById('view-login').classList.add('hidden');
         document.getElementById('view-authed').classList.remove('hidden');
 
-        document.getElementById('bot-tag-label').textContent = data.botTag || 'Trực tuyến';
+        document.getElementById('bot-tag-label').textContent = data.botReady
+          ? (data.botTag || 'Trực tuyến')
+          : 'Đang kết nối Discord...';
+        const dot = document.querySelector('.online-dot');
+        if (dot) {
+          dot.style.background = data.botReady ? '#34d399' : '#fbbf24';
+          dot.style.boxShadow = data.botReady
+            ? '0 0 8px rgba(52, 211, 153, 0.7)'
+            : '0 0 8px rgba(251, 191, 36, 0.7)';
+        }
         const dispName = data.user.globalName || data.user.username;
         document.getElementById('user-name-label').textContent = dispName;
         const avWrap = document.getElementById('user-avatar-wrap');
@@ -1346,6 +1355,19 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
       const guilds = meState.guilds || [];
       if (guilds.length === 0) {
         box.innerHTML = '<div class="panel-card" style="grid-column: 1 / -1; color:var(--muted);">Không tìm thấy máy chủ Discord nào mà bạn có quyền Quản trị viên.</div>';
+        return;
+      }
+
+      if (!meState.botReady) {
+        box.innerHTML =
+          '<div class="panel-card" style="grid-column: 1 / -1; border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08); color: #fde68a;">' +
+            '<b>⏳ Bot đang kết nối lại tới Discord...</b><br/>' +
+            '<span style="color:var(--fg-secondary); font-size:14.5px;">Máy chủ Render vừa khởi động lại (hoặc IP dùng chung đang bị Discord giới hạn 429 tạm thời). Trang sẽ tự động làm mới sau mỗi 5 giây khi Bot sẵn sàng — bạn không cần bấm Thêm Bot lại nhé!</span>' +
+          '</div>';
+        clearTimeout(window._retryBotTimer);
+        window._retryBotTimer = setTimeout(() => {
+          if (!activeGuildId) loadMe(true);
+        }, 5000);
         return;
       }
 
