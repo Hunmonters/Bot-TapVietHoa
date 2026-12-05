@@ -257,6 +257,60 @@ export function getBotLoginDiagnostics(): { attempts: number; lastError: string 
   return { attempts: loginAttempts, lastError: lastLoginError };
 }
 
+async function probeDiscordGateway(): Promise<
+  { ok: true } | { ok: false; retryAfterSec: number; reason: string }
+> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch('https://discord.com/api/v10/gateway/bot', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bot ${config.discordToken}`,
+        'User-Agent': 'DiscordBot (https://tapviethoa.online, 1.0)',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      return { ok: true };
+    }
+
+    if (res.status === 401) {
+      throw new Error('An invalid token was provided (HTTP 401)');
+    }
+
+    if (res.status === 429) {
+      const retryHeader = Number.parseFloat(res.headers.get('retry-after') || '');
+      const retrySec = Number.isFinite(retryHeader)
+        ? Math.min(300, Math.max(30, Math.ceil(retryHeader) + 3))
+        : 60;
+      const isCloudflare =
+        (res.headers.get('content-type') || '').includes('text/html') ||
+        res.headers.get('server')?.toLowerCase().includes('cloudflare');
+      return {
+        ok: false,
+        retryAfterSec: retrySec,
+        reason: isCloudflare
+          ? `IP dùng chung Render bị Cloudflare/Discord giới hạn 429 (chờ ${retrySec}s)`
+          : `Discord API 429 (chờ ${retrySec}s)`,
+      };
+    }
+
+    return {
+      ok: false,
+      retryAfterSec: 30,
+      reason: `Discord Gateway trả về HTTP ${res.status}`,
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('invalid token')) throw err;
+    return { ok: false, retryAfterSec: 20, reason: `Lỗi kết nối Gateway: ${msg}` };
+  }
+}
+
 async function loginWithRetry(
   initialIntentsWithContent: boolean,
   onClientCreated: (c: Client | null) => void,
@@ -265,23 +319,20 @@ async function loginWithRetry(
 
   while (true) {
     loginAttempts += 1;
+    const probe = await probeDiscordGateway();
+    if (!probe.ok) {
+      lastLoginError = probe.reason.slice(0, 220);
+      console.warn(
+        `⏳ [Lần #${loginAttempts}] ${probe.reason}. Tạm nghỉ đúng chuẩn ${probe.retryAfterSec}s rồi thử lại...`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, probe.retryAfterSec * 1000));
+      continue;
+    }
+
     const client = createBotClient(includeContent);
     onClientCreated(client);
     try {
-      await Promise.race([
-        client.login(config.discordToken),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () =>
-              reject(
-                new Error(
-                  'Quá thời gian đăng nhập Discord (25s) — có thể IP dùng chung của Render Free đang bị Discord 429 tạm thời.',
-                ),
-              ),
-            25_000,
-          ),
-        ),
-      ]);
+      await client.login(config.discordToken);
       lastLoginError = '';
       return client;
     } catch (error) {
@@ -299,7 +350,7 @@ async function loginWithRetry(
         throw error;
       }
 
-      const delaySec = Math.min(30, 6 * loginAttempts);
+      const delaySec = Math.min(60, 15 * loginAttempts);
       console.error(
         `⚠️ Đăng nhập Discord lần #${loginAttempts} gặp sự cố (${msg}). Thử lại sau ${delaySec}s...`,
       );
