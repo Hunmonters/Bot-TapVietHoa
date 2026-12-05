@@ -79,6 +79,27 @@ function createBotClient(includeMessageContent: boolean): Client {
     },
   });
 
+  client.on(Events.Error, (error) => {
+    console.error('⚠️ Lỗi kết nối Discord Client (tự động khôi phục):', error);
+  });
+
+  client.on(Events.ShardError, (error, shardId) => {
+    console.error(`⚠️ Lỗi WebSocket Shard #${shardId} (tự động kết nối lại):`, error);
+  });
+
+  client.on(Events.ShardResume, () => {
+    client.user?.setPresence({
+      status: 'online',
+      activities: [
+        {
+          name: 'tapviethoa.online',
+          type: ActivityType.Custom,
+          state: '🎮 tapviethoa.online',
+        },
+      ],
+    });
+  });
+
   client.once(Events.ClientReady, async (readyClient) => {
     readyClient.user.setPresence({
       status: 'online',
@@ -175,6 +196,89 @@ function createBotClient(includeMessageContent: boolean): Client {
   return client;
 }
 
+const KEEP_ALIVE_INTERVAL_MS = 8 * 60 * 1000; // 8 phút (< ngưỡng ngủ đông 15 phút của Render Free)
+
+function startRenderKeepAlive(): void {
+  const externalBase = (
+    process.env.RENDER_EXTERNAL_URL ||
+    process.env.KEEPALIVE_URL ||
+    (process.env.PORT ? config.dashboardBaseUrl : '')
+  )
+    ?.trim()
+    .replace(/\/+$/, '');
+
+  if (!externalBase || !externalBase.startsWith('http')) {
+    return;
+  }
+
+  const healthUrl = externalBase.endsWith('/api/health')
+    ? externalBase
+    : `${externalBase}/api/health`;
+
+  console.log(`🔄 Đã bật Keep-Alive chống ngủ đông Render (mỗi 8 phút): ${healthUrl}`);
+
+  const timer = setInterval(async () => {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20_000);
+      const res = await fetch(healthUrl, {
+        method: 'GET',
+        headers: { 'User-Agent': 'TapVietHoa-KeepAlive/1.0' },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        console.warn(`⚠️ Keep-Alive trả về HTTP ${res.status}`);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.warn(`⚠️ Keep-Alive tạm gián đoạn: ${msg}`);
+    }
+  }, KEEP_ALIVE_INTERVAL_MS);
+
+  timer.unref();
+}
+
+async function loginWithRetry(initialIntentsWithContent: boolean): Promise<Client> {
+  let includeContent = initialIntentsWithContent;
+  let attempt = 0;
+
+  while (true) {
+    attempt += 1;
+    const client = createBotClient(includeContent);
+    try {
+      await client.login(config.discordToken);
+      return client;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      client.destroy();
+
+      if (includeContent && msg.includes('Used disallowed intents')) {
+        includeContent = false;
+        continue;
+      }
+
+      if (msg.includes('An invalid token was provided')) {
+        throw error;
+      }
+
+      const delaySec = Math.min(60, 5 * attempt);
+      console.error(
+        `⚠️ Đăng nhập Discord lần #${attempt} gặp sự cố (${msg}). Thử lại sau ${delaySec}s...`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delaySec * 1000));
+    }
+  }
+}
+
+process.on('unhandledRejection', (reason) => {
+  console.error('⚠️ Unhandled Promise Rejection (đã giữ Bot không bị sập):', reason);
+});
+
+process.on('uncaughtException', (error) => {
+  console.error('⚠️ Uncaught Exception (đã giữ Bot không bị sập):', error);
+});
+
 async function bootstrap(): Promise<void> {
   let activeClient: Client | null = null;
 
@@ -182,24 +286,14 @@ async function bootstrap(): Promise<void> {
     startPublisherApiServer(() => activeClient);
   }
 
+  startRenderKeepAlive();
+
   await initSettingsStore();
 
-  activeClient = createBotClient(true);
-  try {
-    await activeClient.login(config.discordToken);
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes('Used disallowed intents')) {
-      activeClient.destroy();
-      activeClient = createBotClient(false);
-      await activeClient.login(config.discordToken);
-    } else {
-      throw error;
-    }
-  }
+  activeClient = await loginWithRetry(true);
 }
 
 bootstrap().catch((error) => {
-  console.error('❌ Khởi động Bot thất bại:', error);
+  console.error('❌ Khởi động Bot thất bại nghiêm trọng:', error);
   process.exit(1);
 });
