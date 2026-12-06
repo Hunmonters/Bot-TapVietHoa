@@ -1011,12 +1011,13 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
 
           <!-- CỘT PHẢI: BẢN XEM TRƯỚC TRÊN DISCORD -->
           <div class="dc-preview-card">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px;">
-              <span style="font-size:15.5px; font-weight:700;">Xem trước thẻ Discord</span>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:16px;">
+              <span style="font-size:15.5px; font-weight:700;">Xem trước thẻ Discord (Ảnh PNG thật)</span>
               <div class="segmented">
-                <button id="pvmode-new" class="seg-btn active" onclick="setPreviewMode('new')">Mẫu /new</button>
-                <button id="pvmode-upd" class="seg-btn" onclick="setPreviewMode('update')">Mẫu /update</button>
-                <button id="pvmode-prog" class="seg-btn" onclick="setPreviewMode('progress')">Mẫu /tien-do</button>
+                <button id="pvmode-new" class="seg-btn active" onclick="setPreviewMode('new')">/new</button>
+                <button id="pvmode-upd" class="seg-btn" onclick="setPreviewMode('update')">/update</button>
+                <button id="pvmode-prog" class="seg-btn" onclick="setPreviewMode('progress')">/tien-do</button>
+                <button id="pvmode-maint" class="seg-btn" onclick="setPreviewMode('maintenance')">/bao-tri</button>
               </div>
             </div>
 
@@ -1030,25 +1031,11 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
 
               <div id="pv-ping" class="dc-ping">@everyone</div>
 
-              <div id="pv-embed" class="dc-embed">
-                <div id="pv-title" class="dc-h1">[Hoàn Thành] The Escapists 2 VIỆT HÓA</div>
-                <div id="pv-desc" class="dc-body">• Các bạn tải về trải nghiệm tiếng Việt trọn vẹn nhé 🥰</div>
-                <div class="dc-meta-line">
-                  <span>⚙️ <b>Build ID:</b> <code class="dc-code mono tabular">5292929</code></span>
-                  <span id="pv-ver-col">🏷️ <b>Phiên bản:</b> <code class="dc-code mono tabular">v1.0</code></span>
-                  <span>👥 <b>Thực hiện:</b> <b>Tạp Việt Hóa</b></span>
-                </div>
-                <div class="dc-cover">
-                  <img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/641990/header.jpg" alt="The Escapists 2" />
-                </div>
-                <div id="pv-footer" class="dc-footer">Tạp Việt Hóa • Việt Hóa Mới</div>
+              <div style="border-radius:10px; overflow:hidden; background:#0b0e16; border:1px solid rgba(255,255,255,0.08);">
+                <img id="pv-card-img" src="/api/preview/card?type=new" alt="Xem trước thẻ Tạp Việt Hóa" style="display:block; width:100%; height:auto;" />
               </div>
 
-              <div id="pv-btns" class="dc-btns">
-                <span class="dc-btn">⬇️ Tải app Launcher cài đặt ↗</span>
-                <span class="dc-btn">🌐 Trang game tapviethoa.online ↗</span>
-                <span class="dc-btn">🎮 Xem trên Steam ↗</span>
-              </div>
+              <div id="pv-btns" class="dc-btns"></div>
             </div>
           </div>
         </section>
@@ -1582,6 +1569,7 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
       document.getElementById('pvmode-new').classList.toggle('active', mode === 'new');
       document.getElementById('pvmode-upd').classList.toggle('active', mode === 'update');
       document.getElementById('pvmode-prog').classList.toggle('active', mode === 'progress');
+      document.getElementById('pvmode-maint').classList.toggle('active', mode === 'maintenance');
       updatePreview();
     }
 
@@ -1593,39 +1581,37 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
       document.getElementById('f-clr-upd-hex').value = cUpd.toUpperCase();
       document.getElementById('f-clr-prog-hex').value = cProg.toUpperCase();
 
-      document.getElementById('pv-ping').style.display =
-        previewMode !== 'progress' && document.getElementById('f-ping').checked
-          ? 'inline-block'
-          : 'none';
+      const showPing =
+        (previewMode === 'new' || previewMode === 'update') &&
+        document.getElementById('f-ping').checked;
+      document.getElementById('pv-ping').style.display = showPing ? 'inline-block' : 'none';
 
-      const embed = document.getElementById('pv-embed');
-      const title = document.getElementById('pv-title');
-      const desc = document.getElementById('pv-desc');
-      const verCol = document.getElementById('pv-ver-col');
-      const footer = document.getElementById('pv-footer');
+      const img = document.getElementById('pv-card-img');
+      if (img) {
+        const nextSrc = '/api/preview/card?type=' + encodeURIComponent(previewMode);
+        if (img.getAttribute('src') !== nextSrc) {
+          img.setAttribute('src', nextSrc);
+        }
+      }
+
       const btns = document.getElementById('pv-btns');
-
       if (previewMode === 'new') {
-        embed.style.boxShadow = 'inset 4px 0 0 0 ' + cNew;
-        title.textContent = '[Hoàn Thành] The Escapists 2 VIỆT HÓA';
-        desc.textContent = '• Các bạn tải về trải nghiệm tiếng Việt trọn vẹn nhé 🥰';
-        verCol.style.display = 'inline';
         btns.style.display = 'flex';
-        footer.textContent = 'Tạp Việt Hóa • Việt Hóa Mới';
+        btns.innerHTML =
+          '<span class="dc-btn">⬇️ Tải bản Việt hóa ↗</span>' +
+          '<span class="dc-btn">🌐 Trang game ↗</span>' +
+          '<span class="dc-btn">🎮 Xem trên Steam ↗</span>';
       } else if (previewMode === 'progress') {
-        embed.style.boxShadow = 'inset 4px 0 0 0 ' + cProg;
-        title.textContent = '[Đang Dịch] The Escapists 2 VIỆT HÓA';
-        desc.textContent = '📊 Tiến độ: 🟧🟧🟧🟧🟧🟧⬜⬜⬜⬜ 65%  •  📅 Dự kiến: Tháng 12/2026';
-        verCol.style.display = 'none';
         btns.style.display = 'flex';
-        footer.textContent = 'Tạp Việt Hóa • Tiến Độ Việt Hóa';
+        btns.innerHTML =
+          '<span class="dc-btn">🌐 Theo dõi trên tapviethoa.online ↗</span>' +
+          '<span class="dc-btn">🎮 Xem trên Steam ↗</span>';
+      } else if (previewMode === 'maintenance') {
+        btns.style.display = 'flex';
+        btns.innerHTML = '<span class="dc-btn">🔔 Theo dõi trạng thái ↗</span>';
       } else {
-        embed.style.boxShadow = 'inset 4px 0 0 0 ' + cUpd;
-        title.textContent = '[Cập Nhật] The Escapists 2 VIỆT HÓA';
-        desc.textContent = '• Đã cập nhật khớp với phiên bản Steam mới nhất — các bạn mở Launcher cập nhật lại để trải nghiệm trọn vẹn nhé 🥰';
-        verCol.style.display = 'none';
         btns.style.display = 'none';
-        footer.textContent = 'Tạp Việt Hóa • Cập Nhật Việt Hóa Theo Phiên Bản Steam';
+        btns.innerHTML = '';
       }
     }
 

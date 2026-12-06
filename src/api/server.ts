@@ -20,6 +20,12 @@ import {
   UpdateGameItemInput,
 } from '../services/publisher.js';
 import {
+  renderMaintenanceCard,
+  renderNewTranslationCard,
+  renderProgressCard,
+  renderUpdateTranslationCard,
+} from '../services/cardRenderer.js';
+import {
   getGuildIncidents,
   getGuildSettings,
   getPublisherTargetGuildIds,
@@ -29,6 +35,58 @@ import {
 import { renderDashboardHtml } from '../web/dashboardHtml.js';
 
 const MAX_BODY_BYTES = 1_048_576; // 1 MB
+const previewCardCache = new Map<string, { buf: Buffer; expiresAt: number }>();
+
+async function getSamplePreviewCardPng(type: string): Promise<Buffer> {
+  const key = ['new', 'update', 'progress', 'maintenance'].includes(type) ? type : 'new';
+  const cached = previewCardCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.buf;
+  }
+
+  let buf: Buffer;
+  if (key === 'update') {
+    buf = await renderUpdateTranslationCard({
+      gameName: 'MONOMOON',
+      coverImageUrl:
+        'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3285880/d47979f80e7e19ff0ffca75f42ba98a6238a3ce4/header.jpg',
+      buildId: '27098399',
+      version: 'v1.0.33',
+      releaseNotes:
+        'Sửa lỗi dịch thuật một số đoạn hội thoại; Cải thiện hiển thị font trong giao diện; Tối ưu trải nghiệm người chơi',
+      translator: 'Tạp Việt Hóa',
+    });
+  } else if (key === 'progress') {
+    buf = await renderProgressCard({
+      gameName: 'Farm & Feast',
+      coverImageUrl:
+        'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/4521650/d4cdc74914f969e7e027a4eba7522571d51b3109/header.jpg',
+      progress: 78,
+      expectedRelease: 'Tháng 12/2026',
+    });
+  } else if (key === 'maintenance') {
+    buf = await renderMaintenanceCard({
+      title: 'Tạp Việt Hóa Launcher',
+      subtitle: 'Đang bảo trì hệ thống',
+      description:
+        'Nhằm mang đến trải nghiệm tốt hơn, chúng tôi sẽ bảo trì hệ thống Tạp Việt Hóa Launcher.',
+      startTime: '22:00',
+      endTime: '23:00',
+    });
+  } else {
+    buf = await renderNewTranslationCard({
+      gameName: 'Echoes of Mystralia',
+      coverImageUrl:
+        'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/974480/0e8b8eb2c38b4ec3f3cf0690a0643c4b5a314c86/header_alt_assets_2.jpg',
+      buildId: '27153490',
+      version: 'v1.0.0',
+      translator: 'Tạp Việt Hóa',
+    });
+  }
+
+  previewCardCache.set(key, { buf, expiresAt: Date.now() + 30 * 60 * 1000 });
+  return buf;
+}
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
   const payload = JSON.stringify(data, null, 2);
@@ -192,6 +250,24 @@ export function startPublisherApiServer(
           botAvatarUrl: client?.user?.displayAvatarURL({ size: 128 }) || null,
         }),
       );
+      return;
+    }
+
+    // 2b. Ảnh xem trước trực tiếp 4 thẻ Banner PNG cho Web Dashboard
+    if (method === 'GET' && url.pathname === '/api/preview/card') {
+      try {
+        const cardType = (url.searchParams.get('type') || 'new').trim().toLowerCase();
+        const png = await getSamplePreviewCardPng(cardType);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'public, max-age=1800',
+          'Content-Length': png.length,
+        });
+        res.end(png);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Lỗi vẽ ảnh xem trước';
+        sendJson(res, 500, { ok: false, error: msg });
+      }
       return;
     }
 
