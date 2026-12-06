@@ -88,6 +88,7 @@ function isHttpUrl(value: string | undefined): value is string {
 function buildLinkButtons(
   settings: GuildSettings,
   customWebUrl?: string,
+  steamAppId?: string | null,
 ): ActionRowBuilder<ButtonBuilder> {
   const webTarget = isHttpUrl(customWebUrl) ? customWebUrl.trim() : settings.libraryUrl;
 
@@ -103,7 +104,19 @@ function buildLinkButtons(
     .setEmoji('🌐')
     .setURL(webTarget);
 
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(launcherBtn, webBtn);
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(launcherBtn, webBtn);
+
+  const cleanAppId = steamAppId?.trim();
+  if (cleanAppId && /^\d+$/.test(cleanAppId)) {
+    const steamBtn = new ButtonBuilder()
+      .setStyle(ButtonStyle.Link)
+      .setLabel('Xem trên Steam')
+      .setEmoji('🎮')
+      .setURL(`https://store.steampowered.com/app/${cleanAppId}/`);
+    row.addComponents(steamBtn);
+  }
+
+  return row;
 }
 
 function resolveEffectiveGuildSettings(client: Client, explicitGuildId?: string): GuildSettings {
@@ -243,7 +256,8 @@ export async function publishNewTranslation(
   }
 
   const pingEveryone = payload.pingEveryone ?? settings.pingEveryone;
-  const row = buildLinkButtons(settings, payload.webUrl);
+  const extractedAppId = payload.steamInput ? extractSteamAppId(payload.steamInput) : null;
+  const row = buildLinkButtons(settings, payload.webUrl, extractedAppId);
 
   const sentMessage = await channel.send({
     content: pingEveryone ? '@everyone' : undefined,
@@ -252,7 +266,6 @@ export async function publishNewTranslation(
     allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
   });
 
-  const extractedAppId = payload.steamInput ? extractSteamAppId(payload.steamInput) : null;
   await completeMatchingProgressCard(client, settings, {
     gameId: payload.gameId,
     steamAppId: extractedAppId ?? undefined,
@@ -336,6 +349,16 @@ async function completeMatchingProgressCard(
         .setURL(settings.launcherUrl);
 
       const actionRow = new ActionRowBuilder<ButtonBuilder>().addComponents(jumpBtn, launcherBtn);
+      const doneAppId = (info.steamAppId || card.steamAppId || '').trim();
+      if (/^\d+$/.test(doneAppId)) {
+        actionRow.addComponents(
+          new ButtonBuilder()
+            .setStyle(ButtonStyle.Link)
+            .setLabel('Xem trên Steam')
+            .setEmoji('🎮')
+            .setURL(`https://store.steampowered.com/app/${doneAppId}/`),
+        );
+      }
 
       await msg.edit({
         content: null,
@@ -442,6 +465,15 @@ export async function publishTranslationProgress(
     .setEmoji('🌐')
     .setURL(settings.libraryUrl);
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(webBtn);
+  if (steamAppId && /^\d+$/.test(steamAppId)) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setLabel('Xem trên Steam')
+        .setEmoji('🎮')
+        .setURL(`https://store.steampowered.com/app/${steamAppId}/`),
+    );
+  }
 
   const existing = findProgressCard(settings.guildId, {
     gameId: payload.gameId,

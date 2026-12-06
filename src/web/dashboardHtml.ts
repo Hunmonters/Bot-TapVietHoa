@@ -1047,6 +1047,7 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
               <div id="pv-btns" class="dc-btns">
                 <span class="dc-btn">⬇️ Tải app Launcher cài đặt ↗</span>
                 <span class="dc-btn">🌐 Trang game tapviethoa.online ↗</span>
+                <span class="dc-btn">🎮 Xem trên Steam ↗</span>
               </div>
             </div>
           </div>
@@ -1057,7 +1058,7 @@ export function renderDashboardHtml(meta?: DashboardBrandMeta): string {
           <div class="panel-card split-row">
             <div>
               <h2 class="panel-title">Tự động chặn spam đa kênh (Lọc tài khoản bị hack)</h2>
-              <p class="panel-desc">Tự động xóa toàn bộ tin nhắn rải rác, gửi tin nhắn riêng cảnh báo bảo mật và Kick tài khoản nghi bị chiếm quyền.</p>
+              <p class="panel-desc">Tự động xóa toàn bộ tin nhắn rải rác, gửi tin nhắn riêng cảnh báo đổi mật khẩu và gửi biên bản về kênh báo cáo (không tự động Kick).</p>
             </div>
             <label class="switch">
               <input id="f-antispam-on" type="checkbox" />
@@ -1216,7 +1217,7 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
         <section id="panel-logs" class="hidden" style="max-width:960px;">
           <div style="margin-bottom:18px;">
             <h2 class="panel-title">Lịch sử chặn tài khoản bị hack gần đây</h2>
-            <p class="panel-desc">Danh sách các tài khoản rải tin nhắn đa kênh đã bị Bot tự động dọn sạch tin nhắn và Kick khỏi máy chủ.</p>
+            <p class="panel-desc">Danh sách các tài khoản rải tin nhắn đa kênh đã bị Bot tự động dọn sạch tin nhắn rác và gửi cảnh báo bảo mật.</p>
           </div>
           <div class="table-card">
             <table>
@@ -1514,7 +1515,7 @@ Chúc bạn luôn có những giờ phút trải nghiệm game tiếng Việt th
         .map((it) => {
           const dt = new Date(it.timestamp);
           const timeStr = dt.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-          const resStr = (it.kickSuccess ? 'Đã Kick' : 'Chưa Kick được') + (it.dmSent ? ' + gửi DM' : '');
+          const resStr = 'Đã xóa tin rác' + (it.dmSent ? ' + gửi DM cảnh báo' : '');
           return (
             '<tr>' +
               '<td style="color:var(--muted); white-space:nowrap;">' + escapeHtml(timeStr) + '</td>' +

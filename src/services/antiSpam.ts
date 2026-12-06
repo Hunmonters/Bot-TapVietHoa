@@ -148,29 +148,17 @@ export async function handleAntiSpamMessage(message: Message): Promise<void> {
       await message.author.send({
         content:
           `⚠️ **Cảnh báo bảo mật từ máy chủ ${message.guild.name}**\n` +
-          `Hệ thống tự động vừa **Kick** tài khoản của bạn vì phát hiện dấu hiệu **bị chiếm quyền và rải tin nhắn spam/quảng cáo vào nhiều kênh cùng lúc**.\n` +
-          `👉 Vui lòng **đổi mật khẩu Discord**, bật **bảo mật 2 lớp (2FA)** và kiểm tra mục **Authorized Apps / Devices** trước khi tham gia lại máy chủ nhé!`,
+          `Hệ thống tự động vừa **xóa các tin nhắn rải rác** của bạn vì phát hiện dấu hiệu **tài khoản có thể đang bị chiếm quyền và tự động gửi spam/quảng cáo vào nhiều kênh cùng lúc**.\n` +
+          `👉 Bạn vẫn còn ở trong máy chủ, vui lòng kiểm tra lại ngay: **đổi mật khẩu Discord**, bật **bảo mật 2 lớp (2FA)** và gỡ các ứng dụng lạ trong mục **Authorized Apps / Devices** để bảo vệ tài khoản nhé!`,
       });
       dmSent = true;
     } catch {
       dmSent = false;
     }
 
-    let kickSuccess = false;
-    let kickErrorReason = '';
-    try {
-      if (message.member && !message.member.kickable) {
-        kickErrorReason = 'Vai trò của Bot thấp hơn vai trò của người dùng này';
-      } else {
-        await message.guild.members.kick(
-          message.author.id,
-          `Tự động Kick: Spam cùng lúc vào ${incident.channels.size} kênh trong ${settings.spamTimeWindowSeconds}s (nghi vấn tài khoản bị hack)`,
-        );
-        kickSuccess = true;
-      }
-    } catch (err) {
-      kickErrorReason = err instanceof Error ? err.message : 'Không đủ quyền Kick Members';
-    }
+    // Không tự động Kick theo cấu hình của Ban Quản Trị — chỉ xóa sạch tin rác, nhắn DM cảnh báo và báo cáo Mod Log
+    const kickSuccess = false;
+    const kickErrorReason = '';
 
     await new Promise((resolve) => setTimeout(resolve, 500));
 
@@ -253,9 +241,7 @@ async function sendModLogReport(
         ? `\`\`\`text\n${sampleLines.join('\n').slice(0, 900)}\n\`\`\``
         : '_Tin nhắn trống / Sticker / Ảnh (bật Message Content Intent để xem chữ mẫu)_';
 
-    const kickStatusText = details.kickSuccess
-      ? '✅ **Đã Kick khỏi máy chủ**'
-      : `⚠️ **Chưa Kick được** (${details.kickErrorReason || 'Kiểm tra quyền Bot'})`;
+    const kickStatusText = '🧹 **Đã xóa sạch tin nhắn rác** (Không tự động Kick — để Admin tự xem xét)';
 
     const dmStatusText = details.dmSent
       ? '📩 Đã gửi tin nhắn riêng cảnh báo'
