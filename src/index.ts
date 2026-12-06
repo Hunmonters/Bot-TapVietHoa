@@ -28,6 +28,12 @@ import {
   PROGRESS_MODAL_PREFIX,
   progressCommandData,
 } from './commands/progress.js';
+import {
+  executeMaintenanceCommand,
+  handleMaintenanceModalSubmit,
+  MAINTENANCE_MODAL_PREFIX,
+  maintenanceCommandData,
+} from './commands/maintenance.js';
 import { handleAntiSpamMessage } from './services/antiSpam.js';
 import {
   executeSupporterContextMenu,
@@ -47,6 +53,7 @@ const ALL_COMMANDS = [
   newCommandData.toJSON(),
   updateCommandData.toJSON(),
   progressCommandData.toJSON(),
+  maintenanceCommandData.toJSON(),
   setupCommandData.toJSON(),
   capRoleCommandData.toJSON(),
   supporterContextMenuData.toJSON(),
@@ -59,7 +66,7 @@ async function syncCommandsForGuild(guildId: string, guildName?: string): Promis
       body: ALL_COMMANDS,
     });
     console.log(
-      `⚡ Đã đồng bộ lệnh (/new, /update, /tien-do, /setup, /cap-role) cho máy chủ: ${guildName ? `${guildName} (${guildId})` : guildId}`,
+      `⚡ Đã đồng bộ lệnh (/new, /update, /tien-do, /bao-tri, /setup, /cap-role) cho máy chủ: ${guildName ? `${guildName} (${guildId})` : guildId}`,
     );
   } catch (error) {
     console.error(`⚠️ Không thể đồng bộ lệnh cho máy chủ ${guildId}:`, error);
@@ -148,6 +155,8 @@ function createBotClient(includeMessageContent: boolean): Client {
           await executeUpdateCommand(interaction);
         } else if (interaction.commandName === 'tien-do') {
           await executeProgressCommand(interaction);
+        } else if (interaction.commandName === 'bao-tri') {
+          await executeMaintenanceCommand(interaction);
         } else if (interaction.commandName === 'setup') {
           await executeSetupCommand(interaction);
         } else if (interaction.commandName === 'cap-role') {
@@ -180,6 +189,8 @@ function createBotClient(includeMessageContent: boolean): Client {
           await handleUpdateModalSubmit(interaction);
         } else if (interaction.customId.startsWith(PROGRESS_MODAL_PREFIX)) {
           await handleProgressModalSubmit(interaction);
+        } else if (interaction.customId.startsWith(MAINTENANCE_MODAL_PREFIX)) {
+          await handleMaintenanceModalSubmit(interaction);
         }
       }
     } catch (error) {

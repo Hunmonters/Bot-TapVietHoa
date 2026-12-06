@@ -569,6 +569,8 @@ export function startPublisherApiServer(
                   gameName: gName,
                   coverImageUrl: asOptionalString(obj.coverImageUrl),
                   buildId: asOptionalString(obj.buildId),
+                  version: asOptionalString(obj.version),
+                  releaseNotes: asOptionalString(obj.releaseNotes),
                 });
               }
             }
