@@ -48,8 +48,10 @@ import {
 import {
   getGuildSettings,
   initSettingsStore,
+  reloadSettingsFromR2,
   updateGuildSettings,
 } from './services/settingsStore.js';
+import { isR2Configured } from './services/r2Storage.js';
 import { startPublisherApiServer } from './api/server.js';
 
 validateBotEnv();
@@ -422,6 +424,15 @@ async function bootstrap(): Promise<void> {
   startRenderKeepAlive();
 
   await initSettingsStore();
+
+  // Tự động đồng bộ cấu hình từ R2 mỗi 60 giây để nhận ngay mọi thay đổi lưu trên Web Vercel
+  if (isR2Configured()) {
+    const syncTimer = setInterval(() => {
+      void reloadSettingsFromR2(55_000);
+    }, 60_000);
+    syncTimer.unref();
+    console.log('🔄 [SettingsStore] Đã bật đồng bộ nóng từ Cloudflare R2 mỗi 60 giây.');
+  }
 
   activeClient = await loginWithRetry(true, (c) => {
     activeClient = c;

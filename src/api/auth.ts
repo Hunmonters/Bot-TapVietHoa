@@ -25,6 +25,11 @@ export interface DashboardSession {
   expiresAt: number;
 }
 
+export interface RestAuthContext {
+  botAvatarUrl?: string | null;
+  botGuilds?: Array<{ id: string; name: string; iconUrl: string | null }>;
+}
+
 interface CompactSessionPayload {
   u: {
     i: string;
@@ -149,7 +154,11 @@ function isHttpsRequest(req: IncomingMessage): boolean {
 }
 
 export function resolveRequestOrigin(req: IncomingMessage): string {
-  if (config.dashboardBaseUrl) {
+  const isVercel = process.env.VERCEL === '1';
+  if (
+    config.dashboardBaseUrl &&
+    !(isVercel && config.dashboardBaseUrl.includes('onrender.com'))
+  ) {
     return config.dashboardBaseUrl;
   }
   const forwardedHost = req.headers['x-forwarded-host'];
@@ -273,6 +282,7 @@ async function exchangeDiscordCode(
   redirectUri: string,
   invitedGuildId?: string,
   client?: Client | null,
+  restContext?: RestAuthContext,
 ): Promise<{ cookie?: string; redirect: string }> {
   const tokenResp = await fetchWithRetry('https://discord.com/api/v10/oauth2/token', {
     method: 'POST',
@@ -378,10 +388,16 @@ async function exchangeDiscordCode(
   }
 
   // Ưu tiên xếp các máy chủ Bot đã tham gia lên trước để không bao giờ bị cắt khi nén cookie
-  if (client?.isReady()) {
+  const botGuildIdSet = client?.isReady()
+    ? new Set(client.guilds.cache.keys())
+    : restContext?.botGuilds
+      ? new Set(restContext.botGuilds.map((g) => g.id))
+      : null;
+
+  if (botGuildIdSet) {
     adminGuilds.sort((a, b) => {
-      const aj = client.guilds.cache.has(a.id) ? 0 : 1;
-      const bj = client.guilds.cache.has(b.id) ? 0 : 1;
+      const aj = botGuildIdSet.has(a.id) ? 0 : 1;
+      const bj = botGuildIdSet.has(b.id) ? 0 : 1;
       return aj - bj;
     });
   }
@@ -411,6 +427,7 @@ export async function handleDiscordOAuthCallback(
   res: ServerResponse,
   url: URL,
   client?: Client | null,
+  restContext?: RestAuthContext,
 ): Promise<void> {
   if (url.searchParams.get('error')) {
     res.writeHead(302, { Location: '/' });
@@ -454,7 +471,7 @@ export async function handleDiscordOAuthCallback(
   try {
     let pending = recentCodeCookies.get(code);
     if (!pending) {
-      pending = exchangeDiscordCode(code, redirectUri, invitedGuildId, client);
+      pending = exchangeDiscordCode(code, redirectUri, invitedGuildId, client, restContext);
       recentCodeCookies.set(code, pending);
       setTimeout(() => recentCodeCookies.delete(code), 60_000).unref();
     }
@@ -490,6 +507,7 @@ export function createApiKeyOwnerCookie(
   req: IncomingMessage,
   providedKey: string,
   client: Client | null,
+  restContext?: RestAuthContext,
 ): { ok: boolean; setCookieHeader?: string; error?: string } {
   const expected = config.publisherApiKey;
   if (!expected) {
@@ -509,14 +527,22 @@ export function createApiKeyOwnerCookie(
         iconUrl: g.iconURL({ size: 128 }),
         owner: true,
       }))
-    : [];
+    : (restContext?.botGuilds || []).map((g) => ({
+        id: g.id,
+        name: g.name,
+        iconUrl: g.iconUrl,
+        owner: true,
+      }));
 
   const signedToken = encodeStatelessSession({
     user: {
       id: 'owner_apikey',
       username: 'Admin',
       globalName: 'Quản trị viên (API Key)',
-      avatarUrl: client?.user?.displayAvatarURL({ size: 128 }) ?? null,
+      avatarUrl:
+        client?.user?.displayAvatarURL({ size: 128 }) ??
+        restContext?.botAvatarUrl ??
+        null,
       isApiKeyOwner: true,
     },
     adminGuilds: guilds,

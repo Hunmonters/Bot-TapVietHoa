@@ -97,6 +97,8 @@ let state: PersistedBotState = {
 };
 
 let saveChain: Promise<void> = Promise.resolve();
+let lastLoadedAt = 0;
+let reloadInFlight: Promise<boolean> | null = null;
 
 function schedulePersist(): void {
   const snapshot = JSON.stringify(state, null, 2);
@@ -105,44 +107,80 @@ function schedulePersist(): void {
     .catch((err) => console.error('[SettingsStore] Lỗi lưu cấu hình:', err));
 }
 
+export async function flushSettingsPersist(): Promise<void> {
+  await saveChain;
+}
+
+function applyParsedState(raw: string): boolean {
+  const parsed = JSON.parse(raw) as Partial<PersistedBotState>;
+  if (!parsed || typeof parsed !== 'object') return false;
+
+  const loadedGuilds: Record<string, GuildSettings> = {};
+  const rawGuilds =
+    parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {};
+
+  for (const [gid, g] of Object.entries(rawGuilds)) {
+    if (!g || typeof g !== 'object') continue;
+    const receive =
+      typeof g.receiveFromPublisher === 'boolean'
+        ? g.receiveFromPublisher
+        : parsed.defaultPublisherGuildId === gid;
+
+    const defaults = createDefaultGuildSettings(gid, false);
+    loadedGuilds[gid] = {
+      ...defaults,
+      ...g,
+      guildId: gid,
+      receiveFromPublisher: receive,
+      checkDonateChannelId:
+        g.checkDonateChannelId?.trim() || defaults.checkDonateChannelId,
+      supporterRoleId: g.supporterRoleId?.trim() || '',
+      progressChannelId: g.progressChannelId?.trim() || '',
+      progressEmbedColor: g.progressEmbedColor?.trim() || defaults.progressEmbedColor,
+      progressCards:
+        g.progressCards && typeof g.progressCards === 'object' ? g.progressCards : {},
+    };
+  }
+
+  state = {
+    guilds: loadedGuilds,
+    incidents: Array.isArray(parsed.incidents) ? parsed.incidents.slice(0, 100) : [],
+  };
+  return true;
+}
+
+export async function reloadSettingsFromR2(minIntervalMs = 0): Promise<boolean> {
+  if (minIntervalMs > 0 && lastLoadedAt > 0 && Date.now() - lastLoadedAt < minIntervalMs) {
+    return false;
+  }
+  if (reloadInFlight) {
+    return reloadInFlight;
+  }
+
+  reloadInFlight = (async () => {
+    try {
+      await saveChain;
+      const raw = await readStateJson();
+      lastLoadedAt = Date.now();
+      if (!raw) return false;
+      return applyParsedState(raw);
+    } catch (err) {
+      console.warn('[SettingsStore] Đồng bộ lại cấu hình từ R2 thất bại:', err);
+      return false;
+    } finally {
+      reloadInFlight = null;
+    }
+  })();
+
+  return reloadInFlight;
+}
+
 export async function initSettingsStore(): Promise<void> {
   const raw = await readStateJson();
+  lastLoadedAt = Date.now();
   if (raw) {
     try {
-      const parsed = JSON.parse(raw) as Partial<PersistedBotState>;
-      if (parsed && typeof parsed === 'object') {
-        const loadedGuilds: Record<string, GuildSettings> = {};
-        const rawGuilds =
-          parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {};
-
-        for (const [gid, g] of Object.entries(rawGuilds)) {
-          if (!g || typeof g !== 'object') continue;
-          const receive =
-            typeof g.receiveFromPublisher === 'boolean'
-              ? g.receiveFromPublisher
-              : parsed.defaultPublisherGuildId === gid;
-
-          const defaults = createDefaultGuildSettings(gid, false);
-          loadedGuilds[gid] = {
-            ...defaults,
-            ...g,
-            guildId: gid,
-            receiveFromPublisher: receive,
-            checkDonateChannelId:
-              g.checkDonateChannelId?.trim() || defaults.checkDonateChannelId,
-            supporterRoleId: g.supporterRoleId?.trim() || '',
-            progressChannelId: g.progressChannelId?.trim() || '',
-            progressEmbedColor: g.progressEmbedColor?.trim() || defaults.progressEmbedColor,
-            progressCards:
-              g.progressCards && typeof g.progressCards === 'object' ? g.progressCards : {},
-          };
-        }
-
-        state = {
-          guilds: loadedGuilds,
-          incidents: Array.isArray(parsed.incidents) ? parsed.incidents.slice(0, 100) : [],
-        };
-      }
+      applyParsedState(raw);
       console.log(
         `⚙️ [SettingsStore] Đã nạp cấu hình nóng (${Object.keys(state.guilds).length} máy chủ, lưu trữ R2: ${isR2Configured() ? 'Bật' : 'Cục bộ'}).`,
       );

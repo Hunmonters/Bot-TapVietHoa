@@ -85,6 +85,7 @@ function getFontFiles(): string[] {
   const candidateDirs = [
     path.resolve(process.cwd(), 'assets', 'fonts'),
     path.resolve(process.cwd(), '..', 'assets', 'fonts'),
+    path.resolve(__dirname, '..', '..', 'assets', 'fonts'),
   ];
   for (const dir of candidateDirs) {
     if (fs.existsSync(dir)) {
@@ -107,6 +108,7 @@ function getBrandLogoDataUri(): string | null {
   const candidates = [
     path.resolve(process.cwd(), 'assets', 'brand', 'tvh_logo.png'),
     path.resolve(process.cwd(), '..', 'assets', 'brand', 'tvh_logo.png'),
+    path.resolve(__dirname, '..', '..', 'assets', 'brand', 'tvh_logo.png'),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) {
@@ -224,7 +226,9 @@ async function fetchImageAsDataUri(imageUrl?: string): Promise<string | null> {
 }
 
 async function renderSvgToPng(svg: string): Promise<Buffer> {
-  const worker = getOrStartWorker();
+  // Trên Vercel Serverless (Fluid Compute 1+ vCPU), gọi trực tiếp Resvg (~120ms) để tránh lỗi bundler không gom cardWorker.js
+  const useWorker = process.env.VERCEL !== '1' && process.env.DISABLE_CARD_WORKER !== '1';
+  const worker = useWorker ? getOrStartWorker() : null;
   if (worker) {
     try {
       return await new Promise<Buffer>((resolve, reject) => {
