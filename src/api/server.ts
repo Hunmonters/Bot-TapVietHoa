@@ -37,6 +37,111 @@ import { renderDashboardHtml } from '../web/dashboardHtml.js';
 const MAX_BODY_BYTES = 1_048_576; // 1 MB
 const previewCardCache = new Map<string, { buf: Buffer; expiresAt: number }>();
 
+const PUBLISH_DEDUPE_TTL_MS = 5 * 60 * 1000; // Chống gửi trùng trong 5 phút
+const recentPublishFingerprints = new Map<string, number>();
+
+interface QueuedPublishJob {
+  id: string;
+  label: string;
+  run: (activeBot: Client) => Promise<void>;
+}
+
+const publishJobQueue: QueuedPublishJob[] = [];
+let publishQueueRunning = false;
+let lastQueueStatus = 'idle';
+
+function pruneOldFingerprints(): void {
+  const now = Date.now();
+  for (const [k, exp] of recentPublishFingerprints.entries()) {
+    if (exp <= now) recentPublishFingerprints.delete(k);
+  }
+}
+
+function buildFingerprint(parts: Array<string | number | boolean | undefined>): string {
+  return parts
+    .map((p) => String(p ?? '').trim().toLowerCase())
+    .join('|');
+}
+
+async function waitForBotClientReady(
+  getClient: () => Client | null,
+  maxWaitMs: number,
+): Promise<Client | null> {
+  let c = getClient();
+  if (c?.isReady()) return c;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 500));
+    c = getClient();
+    if (c?.isReady()) return c;
+  }
+  return c?.isReady() ? c : null;
+}
+
+async function drainPublishQueue(getClient: () => Client | null): Promise<void> {
+  if (publishQueueRunning) return;
+  publishQueueRunning = true;
+  try {
+    while (publishJobQueue.length > 0) {
+      const job = publishJobQueue.shift()!;
+      lastQueueStatus = `running:${job.label}`;
+      const bot = await waitForBotClientReady(getClient, 90_000);
+      if (!bot) {
+        console.error(`❌ [PublishQueue] Bỏ qua "${job.label}" vì Bot chưa sẵn sàng sau 90s.`);
+        lastQueueStatus = `failed:${job.label}:bot_not_ready`;
+        continue;
+      }
+
+      let succeeded = false;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await job.run(bot);
+          console.log(`✅ [PublishQueue] Đã gửi thành công "${job.label}" (Job ${job.id}).`);
+          lastQueueStatus = `done:${job.label}`;
+          succeeded = true;
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(
+            `⚠️ [PublishQueue] Lần #${attempt} lỗi khi gửi "${job.label}": ${msg}`,
+          );
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, 10_000 * attempt));
+          } else {
+            lastQueueStatus = `failed:${job.label}:${msg.slice(0, 80)}`;
+          }
+        }
+      }
+
+      if (!succeeded) {
+        console.error(`❌ [PublishQueue] Thất bại sau 3 lần thử cho "${job.label}".`);
+      }
+    }
+  } finally {
+    publishQueueRunning = false;
+  }
+}
+
+function enqueuePublishJob(
+  getClient: () => Client | null,
+  dedupeKey: string,
+  label: string,
+  run: (activeBot: Client) => Promise<void>,
+): { deduplicated: boolean; jobId: string } {
+  pruneOldFingerprints();
+  const existingExp = recentPublishFingerprints.get(dedupeKey);
+  if (existingExp && existingExp > Date.now()) {
+    console.log(`🛡️ [PublishQueue] Đã chặn gửi trùng trong 5 phút: ${label}`);
+    return { deduplicated: true, jobId: '' };
+  }
+
+  recentPublishFingerprints.set(dedupeKey, Date.now() + PUBLISH_DEDUPE_TTL_MS);
+  const jobId = crypto.randomBytes(4).toString('hex');
+  publishJobQueue.push({ id: jobId, label, run });
+  void drainPublishQueue(getClient);
+  return { deduplicated: false, jobId };
+}
+
 async function getSamplePreviewCardPng(type: string): Promise<Buffer> {
   const key = ['new', 'update', 'progress', 'maintenance'].includes(type) ? type : 'new';
   const cached = previewCardCache.get(key);
@@ -235,6 +340,8 @@ export function startPublisherApiServer(
         botTag: client?.user?.tag ?? null,
         loginAttempts: diag.attempts,
         lastLoginError: diag.lastError || undefined,
+        publishQueuePending: publishJobQueue.length,
+        publishQueueStatus: lastQueueStatus,
       });
       return;
     }
@@ -543,25 +650,7 @@ export function startPublisherApiServer(
       return;
     }
 
-    // Nếu Render vừa thức dậy khỏi chế độ ngủ đông, chờ tối đa 25 giây để Discord WebSocket hoàn tất kết nối thay vì báo lỗi 503 ngay
-    let readyClient = getClient();
-    if (!readyClient?.isReady()) {
-      const deadline = Date.now() + 25_000;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 400));
-        readyClient = getClient();
-        if (readyClient?.isReady()) break;
-      }
-    }
-
-    if (!readyClient?.isReady()) {
-      sendJson(res, 503, {
-        ok: false,
-        error: 'Bot Discord đang khởi động kết nối tới Discord, vui lòng thử lại sau vài giây.',
-      });
-      return;
-    }
-    const activeBot = readyClient;
+    const forceSync = url.searchParams.get('sync') === '1';
 
     try {
       if (method === 'POST' && url.pathname === '/api/publish/new') {
@@ -570,56 +659,97 @@ export function startPublisherApiServer(
           asOptionalString(body.steamUrl) ||
           asOptionalString(body.steamAppId) ||
           asOptionalString(body.steam);
+        const gameId = asOptionalString(body.gameId);
+        const gameName = asOptionalString(body.gameName);
+        if (!steamInput && !gameName) {
+          throw new Error('Thiếu tên game hoặc mã Steam App ID.');
+        }
 
         const explicitGuild = asOptionalString(body.guildId);
-        const targetGuilds = explicitGuild
+        const fallbackGuildId = getClient()?.guilds.cache.first()?.id;
+        const configuredTargets = explicitGuild
           ? [explicitGuild]
-          : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
-              activeBot.guilds.cache.has(id),
-            );
+          : getPublisherTargetGuildIds(fallbackGuildId);
 
-        if (targetGuilds.length === 0) {
+        if (configuredTargets.length === 0) {
           throw new Error(
             'Chưa có máy chủ nào bật "Nhận bài từ Team102_Publisher.exe". Hãy bật công tắc này trong trang Web Quản Trị.',
           );
         }
 
-        const outcomes = await Promise.allSettled(
-          targetGuilds.map((gid) =>
-            publishNewTranslation(activeBot, {
-              guildId: gid,
-              gameId: asOptionalString(body.gameId),
-              steamInput,
-              gameName: asOptionalString(body.gameName),
-              coverImageUrl: asOptionalString(body.coverImageUrl),
-              buildId: asOptionalString(body.buildId),
-              version: asOptionalString(body.version),
-              translator: asOptionalString(body.translator),
-              notes: asOptionalString(body.notes),
-              webUrl: asOptionalString(body.webUrl),
-              pingEveryone: asOptionalBoolean(body.pingEveryone),
-              channelIdOverride: asOptionalString(body.channelId),
-            }),
-          ),
-        );
+        const payloadTemplate = {
+          gameId,
+          steamInput,
+          gameName,
+          coverImageUrl: asOptionalString(body.coverImageUrl),
+          buildId: asOptionalString(body.buildId),
+          version: asOptionalString(body.version),
+          translator: asOptionalString(body.translator),
+          notes: asOptionalString(body.notes),
+          webUrl: asOptionalString(body.webUrl),
+          pingEveryone: asOptionalBoolean(body.pingEveryone),
+          channelIdOverride: asOptionalString(body.channelId),
+        };
 
-        const fulfilled = outcomes.filter(
-          (o): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishNewTranslation>>> =>
-            o.status === 'fulfilled',
-        );
+        const runNew = async (activeBot: Client) => {
+          const targetGuilds = explicitGuild
+            ? [explicitGuild]
+            : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
+                activeBot.guilds.cache.has(id),
+              );
+          if (targetGuilds.length === 0) {
+            throw new Error('Không tìm thấy máy chủ Discord mục tiêu.');
+          }
+          const outcomes = await Promise.allSettled(
+            targetGuilds.map((gid) =>
+              publishNewTranslation(activeBot, { guildId: gid, ...payloadTemplate }),
+            ),
+          );
+          const fulfilled = outcomes.filter(
+            (o): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishNewTranslation>>> =>
+              o.status === 'fulfilled',
+          );
+          if (fulfilled.length === 0) {
+            const firstErr =
+              outcomes[0]?.status === 'rejected'
+                ? String(outcomes[0].reason?.message || outcomes[0].reason)
+                : 'Không thể gửi bài';
+            throw new Error(firstErr);
+          }
+          return fulfilled;
+        };
 
-        if (fulfilled.length === 0) {
-          const firstErr =
-            outcomes[0]?.status === 'rejected'
-              ? String(outcomes[0].reason?.message || outcomes[0].reason)
-              : 'Không thể gửi bài';
-          throw new Error(firstErr);
+        if (forceSync) {
+          const activeBot = await waitForBotClientReady(getClient, 25_000);
+          if (!activeBot) {
+            sendJson(res, 503, { ok: false, error: 'Bot Discord đang khởi động.' });
+            return;
+          }
+          const fulfilled = await runNew(activeBot);
+          sendJson(res, 200, { ok: true, ...fulfilled[0].value, publishedCount: fulfilled.length });
+          return;
         }
 
-        sendJson(res, 200, {
+        const dedupeKey = buildFingerprint([
+          'new',
+          explicitGuild,
+          gameId || steamInput || gameName,
+          payloadTemplate.version || payloadTemplate.buildId,
+        ]);
+        const queued = enqueuePublishJob(
+          getClient,
+          dedupeKey,
+          `new:${gameName || steamInput || gameId}`,
+          async (bot) => {
+            await runNew(bot);
+          },
+        );
+
+        sendJson(res, queued.deduplicated ? 200 : 202, {
           ok: true,
-          ...fulfilled[0].value,
-          publishedCount: fulfilled.length,
+          queued: !queued.deduplicated,
+          deduplicated: queued.deduplicated,
+          jobId: queued.jobId || undefined,
         });
         return;
       }
@@ -664,51 +794,89 @@ export function startPublisherApiServer(
           }
         }
 
-        const explicitGuild = asOptionalString(body.guildId);
-        const targetGuilds = explicitGuild
-          ? [explicitGuild]
-          : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
-              activeBot.guilds.cache.has(id),
-            );
+        if (games.length === 0) {
+          throw new Error('Danh sách game cập nhật không được để trống.');
+        }
 
-        if (targetGuilds.length === 0) {
+        const explicitGuild = asOptionalString(body.guildId);
+        const fallbackGuildId = getClient()?.guilds.cache.first()?.id;
+        const configuredTargets = explicitGuild
+          ? [explicitGuild]
+          : getPublisherTargetGuildIds(fallbackGuildId);
+
+        if (configuredTargets.length === 0) {
           throw new Error(
             'Chưa có máy chủ nào bật "Nhận bài từ Team102_Publisher.exe". Hãy bật công tắc này trong trang Web Quản Trị.',
           );
         }
 
-        const outcomes = await Promise.allSettled(
-          targetGuilds.map((gid) =>
-            publishUpdateTranslation(activeBot, {
-              guildId: gid,
-              games,
-              translator: asOptionalString(body.translator),
-              webUrl: asOptionalString(body.webUrl),
-              pingEveryone: asOptionalBoolean(body.pingEveryone),
-              channelIdOverride: asOptionalString(body.channelId),
-            }),
-          ),
-        );
+        const updTemplate = {
+          games,
+          translator: asOptionalString(body.translator),
+          webUrl: asOptionalString(body.webUrl),
+          pingEveryone: asOptionalBoolean(body.pingEveryone),
+          channelIdOverride: asOptionalString(body.channelId),
+        };
 
-        const fulfilled = outcomes.filter(
-          (
-            o,
-          ): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishUpdateTranslation>>> =>
-            o.status === 'fulfilled',
-        );
+        const runUpdate = async (activeBot: Client) => {
+          const targetGuilds = explicitGuild
+            ? [explicitGuild]
+            : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
+                activeBot.guilds.cache.has(id),
+              );
+          if (targetGuilds.length === 0) {
+            throw new Error('Không tìm thấy máy chủ Discord mục tiêu.');
+          }
+          const outcomes = await Promise.allSettled(
+            targetGuilds.map((gid) =>
+              publishUpdateTranslation(activeBot, { guildId: gid, ...updTemplate }),
+            ),
+          );
+          const fulfilled = outcomes.filter(
+            (
+              o,
+            ): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishUpdateTranslation>>> =>
+              o.status === 'fulfilled',
+          );
+          if (fulfilled.length === 0) {
+            const firstErr =
+              outcomes[0]?.status === 'rejected'
+                ? String(outcomes[0].reason?.message || outcomes[0].reason)
+                : 'Không thể gửi bài cập nhật';
+            throw new Error(firstErr);
+          }
+          return fulfilled;
+        };
 
-        if (fulfilled.length === 0) {
-          const firstErr =
-            outcomes[0]?.status === 'rejected'
-              ? String(outcomes[0].reason?.message || outcomes[0].reason)
-              : 'Không thể gửi bài cập nhật';
-          throw new Error(firstErr);
+        if (forceSync) {
+          const activeBot = await waitForBotClientReady(getClient, 25_000);
+          if (!activeBot) {
+            sendJson(res, 503, { ok: false, error: 'Bot Discord đang khởi động.' });
+            return;
+          }
+          const fulfilled = await runUpdate(activeBot);
+          sendJson(res, 200, { ok: true, ...fulfilled[0].value, publishedCount: fulfilled.length });
+          return;
         }
 
-        sendJson(res, 200, {
+        const gameSig = games
+          .map((g) => `${g.steamInput || g.gameName || ''}:${g.version || g.buildId || ''}`)
+          .join(',');
+        const dedupeKey = buildFingerprint(['update', explicitGuild, gameSig]);
+        const queued = enqueuePublishJob(
+          getClient,
+          dedupeKey,
+          `update:${games[0]?.gameName || games[0]?.steamInput || 'batch'}`,
+          async (bot) => {
+            await runUpdate(bot);
+          },
+        );
+
+        sendJson(res, queued.deduplicated ? 200 : 202, {
           ok: true,
-          ...fulfilled[0].value,
-          publishedCount: fulfilled.length,
+          queued: !queued.deduplicated,
+          deduplicated: queued.deduplicated,
+          jobId: queued.jobId || undefined,
         });
         return;
       }
@@ -719,61 +887,107 @@ export function startPublisherApiServer(
           asOptionalString(body.steamUrl) ||
           asOptionalString(body.steamAppId) ||
           asOptionalString(body.steam);
+        const gameId = asOptionalString(body.gameId);
+        const gameName = asOptionalString(body.gameName);
         const rawProgress = Number(body.progress ?? 50);
+        const progress = Number.isNaN(rawProgress) ? 50 : rawProgress;
         const actionRaw = asOptionalString(body.action);
         const action = actionRaw === 'remove' ? 'remove' : 'upsert';
 
-        const explicitGuild = asOptionalString(body.guildId);
-        const targetGuilds = explicitGuild
-          ? [explicitGuild]
-          : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
-              activeBot.guilds.cache.has(id),
-            );
+        if (action !== 'remove' && !steamInput && !gameName) {
+          throw new Error('Thiếu tên game hoặc mã Steam App ID.');
+        }
 
-        if (targetGuilds.length === 0) {
+        const explicitGuild = asOptionalString(body.guildId);
+        const fallbackGuildId = getClient()?.guilds.cache.first()?.id;
+        const configuredTargets = explicitGuild
+          ? [explicitGuild]
+          : getPublisherTargetGuildIds(fallbackGuildId);
+
+        if (configuredTargets.length === 0) {
           throw new Error(
             'Chưa có máy chủ nào bật "Nhận bài từ Team102_Publisher.exe". Hãy bật công tắc này trong trang Web Quản Trị.',
           );
         }
 
-        const outcomes = await Promise.allSettled(
-          targetGuilds.map((gid) =>
-            publishTranslationProgress(activeBot, {
-              guildId: gid,
-              gameId: asOptionalString(body.gameId),
-              steamInput,
-              gameName: asOptionalString(body.gameName),
-              coverImageUrl: asOptionalString(body.coverImageUrl),
-              progress: Number.isNaN(rawProgress) ? 50 : rawProgress,
-              expectedRelease: asOptionalString(body.expectedRelease),
-              translator: asOptionalString(body.translator),
-              notes: asOptionalString(body.notes),
-              pingEveryone: asOptionalBoolean(body.pingEveryone),
-              channelIdOverride: asOptionalString(body.channelId),
-              action,
-            }),
-          ),
-        );
+        const progTemplate = {
+          gameId,
+          steamInput,
+          gameName,
+          coverImageUrl: asOptionalString(body.coverImageUrl),
+          progress,
+          expectedRelease: asOptionalString(body.expectedRelease),
+          translator: asOptionalString(body.translator),
+          notes: asOptionalString(body.notes),
+          pingEveryone: asOptionalBoolean(body.pingEveryone),
+          channelIdOverride: asOptionalString(body.channelId),
+          action: action as 'upsert' | 'remove',
+        };
 
-        const fulfilled = outcomes.filter(
-          (
-            o,
-          ): o is PromiseFulfilledResult<Awaited<ReturnType<typeof publishTranslationProgress>>> =>
-            o.status === 'fulfilled',
-        );
+        const runProgress = async (activeBot: Client) => {
+          const targetGuilds = explicitGuild
+            ? [explicitGuild]
+            : getPublisherTargetGuildIds(activeBot.guilds.cache.first()?.id).filter((id) =>
+                activeBot.guilds.cache.has(id),
+              );
+          if (targetGuilds.length === 0) {
+            throw new Error('Không tìm thấy máy chủ Discord mục tiêu.');
+          }
+          const outcomes = await Promise.allSettled(
+            targetGuilds.map((gid) =>
+              publishTranslationProgress(activeBot, { guildId: gid, ...progTemplate }),
+            ),
+          );
+          const fulfilled = outcomes.filter(
+            (
+              o,
+            ): o is PromiseFulfilledResult<
+              Awaited<ReturnType<typeof publishTranslationProgress>>
+            > => o.status === 'fulfilled',
+          );
+          if (fulfilled.length === 0) {
+            const firstErr =
+              outcomes[0]?.status === 'rejected'
+                ? String(outcomes[0].reason?.message || outcomes[0].reason)
+                : 'Không thể đồng bộ thẻ tiến độ Việt hóa';
+            throw new Error(firstErr);
+          }
+          return fulfilled;
+        };
 
-        if (fulfilled.length === 0) {
-          const firstErr =
-            outcomes[0]?.status === 'rejected'
-              ? String(outcomes[0].reason?.message || outcomes[0].reason)
-              : 'Không thể đồng bộ thẻ tiến độ Việt hóa';
-          throw new Error(firstErr);
+        if (forceSync) {
+          const activeBot = await waitForBotClientReady(getClient, 25_000);
+          if (!activeBot) {
+            sendJson(res, 503, { ok: false, error: 'Bot Discord đang khởi động.' });
+            return;
+          }
+          const fulfilled = await runProgress(activeBot);
+          sendJson(res, 200, { ok: true, ...fulfilled[0].value, publishedCount: fulfilled.length });
+          return;
         }
 
-        sendJson(res, 200, {
+        const dedupeKey = buildFingerprint([
+          'progress',
+          action,
+          explicitGuild,
+          gameId || steamInput || gameName,
+          progress,
+          progTemplate.expectedRelease,
+        ]);
+        const queued = enqueuePublishJob(
+          getClient,
+          dedupeKey,
+          `progress:${gameName || steamInput || gameId}:${progress}%`,
+          async (bot) => {
+            await runProgress(bot);
+          },
+        );
+
+        sendJson(res, queued.deduplicated ? 200 : 202, {
           ok: true,
-          ...fulfilled[0].value,
-          publishedCount: fulfilled.length,
+          queued: !queued.deduplicated,
+          deduplicated: queued.deduplicated,
+          jobId: queued.jobId || undefined,
         });
         return;
       }

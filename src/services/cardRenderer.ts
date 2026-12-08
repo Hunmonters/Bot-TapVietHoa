@@ -229,11 +229,30 @@ function buildNativeCoverFrame(
   `;
 }
 
+/** Lọc bỏ tiền tố/hậu tố chữ Nhật/Trung/Hàn (CJK) mà bộ font tiếng Việt không có glyph, giữ sạch tên Latin/tiếng Việt */
+export function sanitizeGameDisplayTitle(rawName: string): string {
+  const original = String(rawName || '').trim();
+  if (!original) return '';
+
+  const hasLatin = /[A-Za-zÀ-ỹ0-9]/.test(original);
+  if (!hasLatin) return original;
+
+  // Xóa các ký tự CJK (Kanji, Hiragana, Katakana, Hangul, dấu chấm câu full-width)
+  const stripped = original
+    .replace(/[\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\uFF00-\uFFEF]+/g, ' ')
+    .replace(/^[\s/|\\\-–—:：・·•]+/, '')
+    .replace(/[\s/|\\\-–—:：・·•]+$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return stripped || original;
+}
+
 function buildTitleBlock(
   gameName: string,
   yFirstLine: number,
 ): { svg: string; nextY: number } {
-  const cleanTitle = gameName.trim().toUpperCase();
+  const cleanTitle = sanitizeGameDisplayTitle(gameName).toUpperCase();
   const fontSize = cleanTitle.length > 34 ? 30 : cleanTitle.length > 22 ? 35 : 40;
   const charsPerLine = fontSize <= 30 ? 25 : fontSize <= 35 ? 21 : 18;
   const lines = wrapText(cleanTitle, charsPerLine, 2);
