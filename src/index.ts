@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   ActivityType,
   Client,
@@ -44,7 +45,11 @@ import {
   SUPPORTER_DISMISS_PREFIX,
   supporterContextMenuData,
 } from './services/supporter.js';
-import { initSettingsStore } from './services/settingsStore.js';
+import {
+  getGuildSettings,
+  initSettingsStore,
+  updateGuildSettings,
+} from './services/settingsStore.js';
 import { startPublisherApiServer } from './api/server.js';
 
 validateBotEnv();
@@ -59,12 +64,36 @@ const ALL_COMMANDS = [
   supporterContextMenuData.toJSON(),
 ];
 
-async function syncCommandsForGuild(guildId: string, guildName?: string): Promise<void> {
+const COMMANDS_SCHEMA_HASH = crypto
+  .createHash('sha256')
+  .update(JSON.stringify(ALL_COMMANDS))
+  .digest('hex')
+  .slice(0, 16);
+
+async function syncCommandsForGuild(
+  guildId: string,
+  guildName?: string,
+  force = false,
+): Promise<void> {
+  const currentSettings = getGuildSettings(guildId);
+  if (!force && currentSettings.syncedCommandsHash === COMMANDS_SCHEMA_HASH) {
+    console.log(
+      `⚡ Bỏ qua PUT /commands cho ${guildName ? `${guildName} (${guildId})` : guildId} (đã đồng bộ sẵn hash ${COMMANDS_SCHEMA_HASH}).`,
+    );
+    return;
+  }
+
   try {
-    const rest = new REST({ version: '10' }).setToken(config.discordToken);
+    const rest = new REST({
+      version: '10',
+      timeout: 20_000,
+      retries: 1,
+      rejectOnRateLimit: (info) => info.timeToReset > 15_000,
+    }).setToken(config.discordToken);
     await rest.put(Routes.applicationGuildCommands(config.clientId, guildId), {
       body: ALL_COMMANDS,
     });
+    updateGuildSettings(guildId, { syncedCommandsHash: COMMANDS_SCHEMA_HASH });
     console.log(
       `⚡ Đã đồng bộ lệnh (/new, /update, /tien-do, /bao-tri, /setup, /cap-role) cho máy chủ: ${guildName ? `${guildName} (${guildId})` : guildId}`,
     );
@@ -81,6 +110,11 @@ function createBotClient(includeMessageContent: boolean): Client {
 
   const client = new Client({
     intents,
+    rest: {
+      timeout: 25_000,
+      retries: 1,
+      rejectOnRateLimit: (info) => info.timeToReset > 15_000,
+    },
     presence: {
       status: 'online',
       activities: [
@@ -143,7 +177,7 @@ function createBotClient(includeMessageContent: boolean): Client {
 
   client.on(Events.GuildCreate, async (guild) => {
     console.log(`📥 Bot vừa được mời vào máy chủ mới: ${guild.name} (${guild.id})`);
-    await syncCommandsForGuild(guild.id, guild.name);
+    await syncCommandsForGuild(guild.id, guild.name, true);
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {

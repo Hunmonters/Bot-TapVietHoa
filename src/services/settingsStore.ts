@@ -37,6 +37,7 @@ export interface GuildSettings {
   spamExemptRoleIds: string[];
   spamExemptChannelIds: string[];
   progressCards?: Record<string, ProgressCardRecord>;
+  syncedCommandsHash?: string;
 }
 
 export interface SpamIncidentRecord {
@@ -282,6 +283,10 @@ export function updateGuildSettings(
           new Set(patch.spamExemptChannelIds.map((s) => String(s).trim()).filter(Boolean)),
         )
       : current.spamExemptChannelIds,
+    syncedCommandsHash:
+      patch.syncedCommandsHash !== undefined
+        ? patch.syncedCommandsHash.trim()
+        : current.syncedCommandsHash,
   };
 
   state.guilds[guildId] = updated;

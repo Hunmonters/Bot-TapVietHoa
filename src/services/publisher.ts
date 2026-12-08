@@ -95,6 +95,41 @@ export interface PublishResult {
   gameNames: string[];
 }
 
+function normalizeDiscordError(err: unknown): Error {
+  if (err && typeof err === 'object' && 'timeToReset' in err) {
+    const waitSec = Math.ceil(Number((err as { timeToReset?: number }).timeToReset || 0) / 1000);
+    return new Error(
+      `IP dùng chung máy chủ đang bị Discord giới hạn nhịp tạm thời 429 (cần chờ ~${waitSec}s). Vui lòng thử lại sau ít phút.`,
+    );
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+async function sendWithTimeout<T>(promise: Promise<T> | Promise<unknown>, timeoutMs = 30_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return (await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Quá thời gian gửi tin lên Discord (30s) — có thể IP dùng chung đang bị Discord 429 tạm thời.',
+              ),
+            ),
+          timeoutMs,
+        );
+        timer.unref();
+      }),
+    ])) as T;
+  } catch (err) {
+    throw normalizeDiscordError(err);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function isHttpUrl(value: string | undefined): value is string {
   if (!value) return false;
   try {
@@ -293,19 +328,21 @@ export async function publishNewTranslation(
     console.warn('[CardRenderer] Lỗi vẽ thẻ Việt Hóa Mới, chuyển về Embed dự phòng:', err);
   }
 
-  const sentMessage = cardPng
-    ? await channel.send({
-        content: pingEveryone ? '@everyone' : undefined,
-        files: [new AttachmentBuilder(cardPng, { name: 'tapviethoa_new.png' })],
-        components: [row],
-        allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
-      })
-    : await channel.send({
-        content: pingEveryone ? '@everyone' : undefined,
-        embeds: [embed],
-        components: [row],
-        allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
-      });
+  const sentMessage = await sendWithTimeout(
+    cardPng
+      ? channel.send({
+          content: pingEveryone ? '@everyone' : undefined,
+          files: [new AttachmentBuilder(cardPng, { name: 'tapviethoa_new.png' })],
+          components: [row],
+          allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
+        })
+      : channel.send({
+          content: pingEveryone ? '@everyone' : undefined,
+          embeds: [embed],
+          components: [row],
+          allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
+        }),
+  );
 
   await completeMatchingProgressCard(client, settings, {
     gameId: payload.gameId,
@@ -563,18 +600,18 @@ export async function publishTranslationProgress(
   if (existing && existing.channelId === channel.id) {
     const oldMsg = await channel.messages.fetch(existing.messageId).catch(() => null);
     if (oldMsg) {
-      if (progPng) {
-        await oldMsg.edit({
-          embeds: [],
-          files: [new AttachmentBuilder(progPng, { name: 'tapviethoa_progress.png' })],
-          components: [row],
-        });
-      } else {
-        await oldMsg.edit({
-          embeds: [embed],
-          components: [row],
-        });
-      }
+      await sendWithTimeout(
+        progPng
+          ? oldMsg.edit({
+              embeds: [],
+              files: [new AttachmentBuilder(progPng, { name: 'tapviethoa_progress.png' })],
+              components: [row],
+            })
+          : oldMsg.edit({
+              embeds: [embed],
+              components: [row],
+            }),
+      );
 
       saveProgressCard(settings.guildId, {
         key: existing.key,
@@ -601,19 +638,21 @@ export async function publishTranslationProgress(
   }
 
   const pingEveryone = Boolean(payload.pingEveryone);
-  const sentMsg = progPng
-    ? await channel.send({
-        content: pingEveryone ? '@everyone' : undefined,
-        files: [new AttachmentBuilder(progPng, { name: 'tapviethoa_progress.png' })],
-        components: [row],
-        allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
-      })
-    : await channel.send({
-        content: pingEveryone ? '@everyone' : undefined,
-        embeds: [embed],
-        components: [row],
-        allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
-      });
+  const sentMsg = await sendWithTimeout(
+    progPng
+      ? channel.send({
+          content: pingEveryone ? '@everyone' : undefined,
+          files: [new AttachmentBuilder(progPng, { name: 'tapviethoa_progress.png' })],
+          components: [row],
+          allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
+        })
+      : channel.send({
+          content: pingEveryone ? '@everyone' : undefined,
+          embeds: [embed],
+          components: [row],
+          allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
+        }),
+  );
 
   saveProgressCard(settings.guildId, {
     key: existing?.key || projectKey,
@@ -733,18 +772,19 @@ export async function publishUpdateTranslation(
 
   let updateFiles: AttachmentBuilder[] = [];
   try {
-    const pngBuffers = await Promise.all(
-      resolvedGames.map((g) =>
-        renderUpdateTranslationCard({
-          gameName: g.name,
-          coverImageUrl: g.cover,
-          buildId: g.buildId,
-          version: g.version,
-          releaseNotes: g.releaseNotes,
-          translator: translatorName,
-        }),
-      ),
-    );
+    // Vẽ tuần tự trên Worker Thread (tránh dồn CPU & đỉnh RAM khi cập nhật nhiều game cùng lúc)
+    const pngBuffers: Buffer[] = [];
+    for (const g of resolvedGames) {
+      const buf = await renderUpdateTranslationCard({
+        gameName: g.name,
+        coverImageUrl: g.cover,
+        buildId: g.buildId,
+        version: g.version,
+        releaseNotes: g.releaseNotes,
+        translator: translatorName,
+      });
+      pngBuffers.push(buf);
+    }
     updateFiles = pngBuffers.map(
       (buf, idx) => new AttachmentBuilder(buf, { name: `tapviethoa_update_${idx + 1}.png` }),
     );
@@ -753,18 +793,19 @@ export async function publishUpdateTranslation(
   }
 
   // Lệnh /update không đính kèm 2 nút Tải Launcher & Trang Web theo yêu cầu
-  const sentMessage =
+  const sentMessage = await sendWithTimeout(
     updateFiles.length > 0
-      ? await channel.send({
+      ? channel.send({
           content: pingEveryone ? '@everyone' : undefined,
           files: updateFiles,
           allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
         })
-      : await channel.send({
+      : channel.send({
           content: pingEveryone ? '@everyone' : undefined,
           embeds,
           allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
-        });
+        }),
+  );
 
   return {
     messageId: sentMessage.id,
@@ -814,27 +855,29 @@ export async function publishMaintenanceNotice(
     console.warn('[CardRenderer] Lỗi vẽ thẻ Bảo Trì, chuyển về Embed dự phòng:', err);
   }
 
-  const sentMsg = png
-    ? await channel.send({
-        content: pingEveryone ? '@everyone' : undefined,
-        files: [new AttachmentBuilder(png, { name: 'tapviethoa_maintenance.png' })],
-        components: [row],
-        allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
-      })
-    : await channel.send({
-        content: pingEveryone ? '@everyone' : undefined,
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xdc2626)
-            .setTitle(`🔧 THÔNG BÁO BẢO TRÌ — ${title}`)
-            .setDescription(
-              `**${subtitle}**\n${description}\n\n🕒 **Bắt đầu:** \`${startTime}\` • 📅 **Dự kiến hoàn tất:** \`${endTime}\``,
-            )
-            .setTimestamp(),
-        ],
-        components: [row],
-        allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
-      });
+  const sentMsg = await sendWithTimeout(
+    png
+      ? channel.send({
+          content: pingEveryone ? '@everyone' : undefined,
+          files: [new AttachmentBuilder(png, { name: 'tapviethoa_maintenance.png' })],
+          components: [row],
+          allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
+        })
+      : channel.send({
+          content: pingEveryone ? '@everyone' : undefined,
+          embeds: [
+            new EmbedBuilder()
+              .setColor(0xdc2626)
+              .setTitle(`🔧 THÔNG BÁO BẢO TRÌ — ${title}`)
+              .setDescription(
+                `**${subtitle}**\n${description}\n\n🕒 **Bắt đầu:** \`${startTime}\` • 📅 **Dự kiến hoàn tất:** \`${endTime}\``,
+              )
+              .setTimestamp(),
+          ],
+          components: [row],
+          allowedMentions: pingEveryone ? { parse: ['everyone'] } : { parse: [] },
+        }),
+  );
 
   return {
     messageId: sentMsg.id,

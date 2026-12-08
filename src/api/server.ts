@@ -20,6 +20,7 @@ import {
   UpdateGameItemInput,
 } from '../services/publisher.js';
 import {
+  isCardWorkerActive,
   renderMaintenanceCard,
   renderNewTranslationCard,
   renderProgressCard,
@@ -38,10 +39,12 @@ const MAX_BODY_BYTES = 1_048_576; // 1 MB
 const previewCardCache = new Map<string, { buf: Buffer; expiresAt: number }>();
 
 const PUBLISH_DEDUPE_TTL_MS = 5 * 60 * 1000; // Chống gửi trùng trong 5 phút
+const PUBLISH_JOB_TIMEOUT_MS = 40_000; // Cắt cứng sau 40s để tuyệt đối không bao giờ treo chết hàng đợi
 const recentPublishFingerprints = new Map<string, number>();
 
 interface QueuedPublishJob {
   id: string;
+  dedupeKey: string;
   label: string;
   run: (activeBot: Client) => Promise<void>;
 }
@@ -49,6 +52,24 @@ interface QueuedPublishJob {
 const publishJobQueue: QueuedPublishJob[] = [];
 let publishQueueRunning = false;
 let lastQueueStatus = 'idle';
+
+function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Quá thời gian xử lý (${Math.round(timeoutMs / 1000)}s) cho "${label}"`));
+    }, timeoutMs);
+    timer.unref();
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
 
 function pruneOldFingerprints(): void {
   const now = Date.now();
@@ -95,7 +116,7 @@ async function drainPublishQueue(getClient: () => Client | null): Promise<void> 
       let succeeded = false;
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          await job.run(bot);
+          await runWithTimeout(job.run(bot), PUBLISH_JOB_TIMEOUT_MS, job.label);
           console.log(`✅ [PublishQueue] Đã gửi thành công "${job.label}" (Job ${job.id}).`);
           lastQueueStatus = `done:${job.label}`;
           succeeded = true;
@@ -106,7 +127,8 @@ async function drainPublishQueue(getClient: () => Client | null): Promise<void> 
             `⚠️ [PublishQueue] Lần #${attempt} lỗi khi gửi "${job.label}": ${msg}`,
           );
           if (attempt < 3) {
-            await new Promise((r) => setTimeout(r, 10_000 * attempt));
+            const backoffMs = msg.includes('429') ? 20_000 : 8_000 * attempt;
+            await new Promise((r) => setTimeout(r, backoffMs));
           } else {
             lastQueueStatus = `failed:${job.label}:${msg.slice(0, 80)}`;
           }
@@ -114,11 +136,16 @@ async function drainPublishQueue(getClient: () => Client | null): Promise<void> 
       }
 
       if (!succeeded) {
+        // Giải phóng dấu vân tay chống trùng để quản trị viên có thể thử gửi lại ngay khi hết lỗi
+        recentPublishFingerprints.delete(job.dedupeKey);
         console.error(`❌ [PublishQueue] Thất bại sau 3 lần thử cho "${job.label}".`);
       }
     }
   } finally {
     publishQueueRunning = false;
+    if (publishJobQueue.length > 0) {
+      void drainPublishQueue(getClient);
+    }
   }
 }
 
@@ -137,7 +164,7 @@ function enqueuePublishJob(
 
   recentPublishFingerprints.set(dedupeKey, Date.now() + PUBLISH_DEDUPE_TTL_MS);
   const jobId = crypto.randomBytes(4).toString('hex');
-  publishJobQueue.push({ id: jobId, label, run });
+  publishJobQueue.push({ id: jobId, dedupeKey, label, run });
   void drainPublishQueue(getClient);
   return { deduplicated: false, jobId };
 }
@@ -340,6 +367,8 @@ export function startPublisherApiServer(
         botTag: client?.user?.tag ?? null,
         loginAttempts: diag.attempts,
         lastLoginError: diag.lastError || undefined,
+        workerActive: isCardWorkerActive(),
+        memoryRssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
         publishQueuePending: publishJobQueue.length,
         publishQueueStatus: lastQueueStatus,
       });
@@ -677,6 +706,16 @@ export function startPublisherApiServer(
           );
         }
 
+        const overrideChNew = asOptionalString(body.channelId);
+        if (
+          !overrideChNew &&
+          !configuredTargets.some((gid) => Boolean(getGuildSettings(gid).newChannelId))
+        ) {
+          throw new Error(
+            'Máy chủ nhận bài chưa chọn kênh Việt hóa mới (/new). Hãy chọn kênh trên trang Web Quản Trị hoặc dùng /setup.',
+          );
+        }
+
         const payloadTemplate = {
           gameId,
           steamInput,
@@ -810,6 +849,19 @@ export function startPublisherApiServer(
           );
         }
 
+        const overrideChUpd = asOptionalString(body.channelId);
+        if (
+          !overrideChUpd &&
+          !configuredTargets.some((gid) => {
+            const gs = getGuildSettings(gid);
+            return Boolean(gs.updateChannelId || gs.newChannelId);
+          })
+        ) {
+          throw new Error(
+            'Máy chủ nhận bài chưa chọn kênh Cập nhật (/update). Hãy chọn kênh trên trang Web Quản Trị hoặc dùng /setup.',
+          );
+        }
+
         const updTemplate = {
           games,
           translator: asOptionalString(body.translator),
@@ -910,6 +962,17 @@ export function startPublisherApiServer(
           );
         }
 
+        const overrideChProg = asOptionalString(body.channelId);
+        if (
+          action !== 'remove' &&
+          !overrideChProg &&
+          !configuredTargets.some((gid) => Boolean(getGuildSettings(gid).progressChannelId))
+        ) {
+          throw new Error(
+            'Máy chủ nhận bài chưa chọn kênh Tiến độ Việt hóa (/tien-do). Hãy chọn kênh trên trang Web Quản Trị hoặc dùng /setup.',
+          );
+        }
+
         const progTemplate = {
           gameId,
           steamInput,
@@ -989,6 +1052,16 @@ export function startPublisherApiServer(
           deduplicated: queued.deduplicated,
           jobId: queued.jobId || undefined,
         });
+        return;
+      }
+
+      if (method === 'POST' && url.pathname === '/api/publish/reset-queue') {
+        const cleared = publishJobQueue.length;
+        publishJobQueue.length = 0;
+        recentPublishFingerprints.clear();
+        publishQueueRunning = false;
+        lastQueueStatus = 'idle';
+        sendJson(res, 200, { ok: true, clearedJobs: cleared });
         return;
       }
 

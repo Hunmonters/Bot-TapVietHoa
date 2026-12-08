@@ -1,14 +1,84 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { Resvg } from '@resvg/resvg-js';
 
 const CARD_W = 1000;
 const CARD_H = 430;
-const EXPORT_W = 1400; // Retina 1.4x (1400x602 px) sắc nét trên cả PC & điện thoại
+const EXPORT_W = 1000; // Chuẩn 1000x430 (~1.82x khung hiển thị 550px của Discord): siêu nét mà nhẹ hơn ~55% dung lượng & nhanh gấp đôi CPU!
 const FONT_FAMILY = 'Be Vietnam Pro';
 
 let cachedFontFiles: string[] | null = null;
 let cachedBrandLogoUri: string | null | undefined = undefined;
+
+interface PendingWorkerJob {
+  resolve: (buf: Buffer) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+let activeWorker: Worker | null = null;
+let nextWorkerReqId = 1;
+const pendingWorkerJobs = new Map<number, PendingWorkerJob>();
+
+export function isCardWorkerActive(): boolean {
+  return activeWorker !== null;
+}
+
+function failAllPendingWorkerJobs(reason: string): void {
+  for (const [id, job] of pendingWorkerJobs.entries()) {
+    clearTimeout(job.timer);
+    job.reject(new Error(reason));
+    pendingWorkerJobs.delete(id);
+  }
+}
+
+function getOrStartWorker(): Worker | null {
+  if (activeWorker) return activeWorker;
+  try {
+    const workerPath = path.join(__dirname, 'cardWorker.js');
+    const worker = new Worker(workerPath, {
+      workerData: {
+        fontFiles: getFontFiles(),
+        defaultFontFamily: FONT_FAMILY,
+      },
+    });
+    worker.unref();
+
+    worker.on('message', (msg: { id: number; ok: boolean; png?: Uint8Array; error?: string }) => {
+      const pending = pendingWorkerJobs.get(msg.id);
+      if (!pending) return;
+      pendingWorkerJobs.delete(msg.id);
+      clearTimeout(pending.timer);
+      if (msg.ok && msg.png) {
+        pending.resolve(Buffer.from(msg.png.buffer, msg.png.byteOffset, msg.png.byteLength));
+      } else {
+        pending.reject(new Error(msg.error || 'Lỗi vẽ thẻ PNG trong Worker Thread'));
+      }
+    });
+
+    worker.on('error', (err) => {
+      console.error('⚠️ [CardWorker] Lỗi luồng phụ vẽ ảnh:', err);
+      activeWorker = null;
+      failAllPendingWorkerJobs(`CardWorker error: ${err.message}`);
+    });
+
+    worker.on('exit', (code) => {
+      if (activeWorker === worker) {
+        activeWorker = null;
+      }
+      if (pendingWorkerJobs.size > 0) {
+        failAllPendingWorkerJobs(`CardWorker exited unexpectedly (code ${code})`);
+      }
+    });
+
+    activeWorker = worker;
+    return worker;
+  } catch (err) {
+    console.warn('⚠️ [CardWorker] Không thể khởi tạo Worker Thread, dùng fallback:', err);
+    return null;
+  }
+}
 
 function getFontFiles(): string[] {
   if (cachedFontFiles) return cachedFontFiles;
@@ -153,7 +223,26 @@ async function fetchImageAsDataUri(imageUrl?: string): Promise<string | null> {
   }
 }
 
-function renderSvgToPng(svg: string): Buffer {
+async function renderSvgToPng(svg: string): Promise<Buffer> {
+  const worker = getOrStartWorker();
+  if (worker) {
+    try {
+      return await new Promise<Buffer>((resolve, reject) => {
+        const id = nextWorkerReqId++;
+        const timer = setTimeout(() => {
+          pendingWorkerJobs.delete(id);
+          reject(new Error('Quá thời gian vẽ thẻ PNG (15s) trong Worker Thread'));
+        }, 15_000);
+        timer.unref();
+        pendingWorkerJobs.set(id, { resolve, reject, timer });
+        worker.postMessage({ id, svg, exportWidth: EXPORT_W });
+      });
+    } catch (err) {
+      console.warn('⚠️ [CardRenderer] Worker Thread gặp sự cố, tự khôi phục & dự phòng:', err);
+    }
+  }
+
+  // Fallback an toàn nếu môi trường không chạy được Worker Thread
   const fontFiles = getFontFiles();
   const resvg = new Resvg(svg, {
     fitTo: { mode: 'width', value: EXPORT_W },
