@@ -351,6 +351,31 @@ export function getGuildIncidents(guildId: string): SpamIncidentRecord[] {
   return state.incidents.filter((item) => item.guildId === guildId);
 }
 
+export function getSettingsSummary(): {
+  guildCount: number;
+  activePublisherGuilds: number;
+  totalProgressCards: number;
+  totalIncidents: number;
+  lastLoadedAt: number;
+} {
+  const guildValues = Object.values(state.guilds);
+  let activePublisherGuilds = 0;
+  let totalProgressCards = 0;
+  for (const g of guildValues) {
+    if (g.receiveFromPublisher) activePublisherGuilds += 1;
+    if (g.progressCards && typeof g.progressCards === 'object') {
+      totalProgressCards += Object.keys(g.progressCards).length;
+    }
+  }
+  return {
+    guildCount: guildValues.length,
+    activePublisherGuilds,
+    totalProgressCards,
+    totalIncidents: state.incidents.length,
+    lastLoadedAt,
+  };
+}
+
 export function normalizeProjectKey(raw: string): string {
   return raw
     .normalize('NFD')

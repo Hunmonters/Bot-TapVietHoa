@@ -23,9 +23,14 @@ import {
   fetchRestGuildDetail,
 } from '../src/services/discordRest.js';
 import {
+  buildHybridSystemSnapshot,
+  renderLivePreviewFromBody,
+} from '../src/api/studioHelpers.js';
+import {
   extractSteamInputsFromText,
   UpdateGameItemInput,
 } from '../src/services/publisher.js';
+import { fetchSteamGameInfo } from '../src/services/steam.js';
 import { isR2Configured } from '../src/services/r2Storage.js';
 import {
   publishMaintenanceNoticeRest,
@@ -305,6 +310,43 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
 
+    // 2c. Live Card Studio: render ảnh PNG thật theo dữ liệu quản trị viên đang nhập
+    if (method === 'POST' && pathname === '/api/preview/render') {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { ok: false, error: 'Phiên đăng nhập đã hết hạn.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const rendered = await renderLivePreviewFromBody(body);
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'no-store',
+        'X-Resolved-Name': encodeURIComponent(rendered.resolvedName),
+        'X-Steam-AppId': encodeURIComponent(rendered.steamAppId),
+        'Content-Length': rendered.png.length,
+      });
+      res.end(rendered.png);
+      return;
+    }
+
+    // 2d. Tra cứu nhanh thông tin Steam (Tên game & ảnh bìa header.jpg)
+    if (method === 'GET' && pathname === '/api/steam/lookup') {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { ok: false, error: 'Phiên đăng nhập đã hết hạn.' });
+        return;
+      }
+      const q = url.searchParams.get('q')?.trim() || '';
+      if (!q) {
+        sendJson(res, 400, { ok: false, error: 'Vui lòng nhập link Steam hoặc mã App ID.' });
+        return;
+      }
+      const info = await fetchSteamGameInfo(q);
+      sendJson(res, 200, { ok: true, ...info });
+      return;
+    }
+
     // 3. Luồng Đăng nhập & Mời Bot qua Discord OAuth2 (từ IP sạch của Vercel)
     if (method === 'GET' && pathname === '/auth/discord') {
       handleDiscordLoginRedirect(req, res);
@@ -427,8 +469,29 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       return;
     }
 
+    // 4a. Giám sát sức khỏe hệ thống Hybrid (Vercel + Render 24/7 + Cloudflare R2)
+    if (pathname === '/api/dashboard/system' && method === 'GET') {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { ok: false, error: 'Phiên đăng nhập đã hết hạn.' });
+        return;
+      }
+      const forceSyncR2 = url.searchParams.get('sync') === '1';
+      const [, botMe] = await Promise.all([
+        reloadSettingsFromR2(forceSyncR2 ? 0 : 5_000),
+        fetchRestBotMe(),
+      ]);
+      const snapshot = await buildHybridSystemSnapshot({
+        runtime: 'vercel-rest',
+        botReady: Boolean(botMe),
+        botTag: botMe?.tag ?? null,
+      });
+      sendJson(res, 200, snapshot);
+      return;
+    }
+
     const guildMatch = pathname.match(
-      /^\/api\/dashboard\/guilds\/(\d{15,22})(?:\/(publish))?$/,
+      /^\/api\/dashboard\/guilds\/(\d{15,22})(?:\/(publish|progress)(?:\/([^/]+))?)?$/,
     );
     if (guildMatch) {
       const session = getSessionFromRequest(req);
@@ -439,6 +502,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
       const targetGuildId = guildMatch[1];
       const subAction = guildMatch[2];
+      const subParam = guildMatch[3] ? decodeURIComponent(guildMatch[3]) : undefined;
 
       // GET /api/dashboard/guilds/:guildId -> Đọc danh sách kênh, vai trò & cấu hình từ R2
       if (!subAction && method === 'GET') {
@@ -461,6 +525,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         }
 
         const settings = getGuildSettings(targetGuildId);
+        const progressCards = Object.values(settings.progressCards || {}).sort((a, b) =>
+          (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+        );
         sendJson(res, 200, {
           ok: true,
           guild: {
@@ -471,6 +538,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           channels: detail.channels,
           roles: detail.roles,
           settings,
+          progressCards,
           isDefaultPublisher: settings.receiveFromPublisher,
           incidents: getGuildIncidents(targetGuildId),
         });
@@ -517,6 +585,61 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         return;
       }
 
+      // POST /api/dashboard/guilds/:guildId/progress -> Tạo mới hoặc cập nhật % thẻ tiến độ trực tiếp
+      if (subAction === 'progress' && !subParam && method === 'POST') {
+        try {
+          const [body] = await Promise.all([readJsonBody(req), reloadSettingsFromR2(0)]);
+          const rawPct = Number(body.progress ?? 50);
+          const result = await publishTranslationProgressRest({
+            guildId: targetGuildId,
+            gameId: asOptionalString(body.gameId) || asOptionalString(body.key),
+            steamInput: asOptionalString(body.steamInput) || asOptionalString(body.steam),
+            gameName: asOptionalString(body.gameName),
+            coverImageUrl: asOptionalString(body.coverImageUrl),
+            progress: Number.isNaN(rawPct) ? 50 : rawPct,
+            expectedRelease: asOptionalString(body.expectedRelease),
+            translator: asOptionalString(body.translator),
+            notes: asOptionalString(body.notes),
+            pingEveryone: asOptionalBoolean(body.pingEveryone),
+          });
+          const refreshed = getGuildSettings(targetGuildId);
+          const progressCards = Object.values(refreshed.progressCards || {}).sort((a, b) =>
+            (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+          );
+          sendJson(res, 200, { ok: true, ...result, progressCards });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi cập nhật thẻ tiến độ';
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+        return;
+      }
+
+      // DELETE /api/dashboard/guilds/:guildId/progress/:key -> Xóa thẻ tiến độ trên Discord & R2
+      if (subAction === 'progress' && subParam && method === 'DELETE') {
+        try {
+          await reloadSettingsFromR2(0);
+          const settings = getGuildSettings(targetGuildId);
+          const existing = settings.progressCards?.[subParam];
+          const result = await publishTranslationProgressRest({
+            guildId: targetGuildId,
+            gameId: subParam,
+            steamInput: existing?.steamAppId,
+            gameName: existing?.gameName,
+            progress: 0,
+            action: 'remove',
+          });
+          const refreshed = getGuildSettings(targetGuildId);
+          const progressCards = Object.values(refreshed.progressCards || {}).sort((a, b) =>
+            (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+          );
+          sendJson(res, 200, { ok: true, ...result, progressCards });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi xóa thẻ tiến độ';
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+        return;
+      }
+
       // POST /api/dashboard/guilds/:guildId/publish -> Đăng thủ công trực tiếp từ Web Dashboard
       if (subAction === 'publish' && method === 'POST') {
         try {
@@ -525,10 +648,17 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           const steamRaw = asOptionalString(body.steam) || '';
 
           if (pubType === 'update') {
-            const games = extractSteamInputsFromText(steamRaw);
+            const games = extractSteamInputsFromText(steamRaw).map((item, idx) => ({
+              ...item,
+              buildId: idx === 0 ? asOptionalString(body.buildId) : undefined,
+              version: idx === 0 ? asOptionalString(body.version) : undefined,
+              releaseNotes: idx === 0 ? asOptionalString(body.notes) : undefined,
+            }));
             const result = await publishUpdateTranslationRest({
               guildId: targetGuildId,
               games,
+              translator: asOptionalString(body.translator),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
             });
             sendJson(res, 200, { ok: true, ...result });
             return;
@@ -540,9 +670,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
               guildId: targetGuildId,
               steamInput: steamRaw,
               gameName: asOptionalString(body.gameName),
+              coverImageUrl: asOptionalString(body.coverImageUrl),
               progress: Number.isNaN(rawPct) ? 50 : rawPct,
               expectedRelease: asOptionalString(body.expectedRelease),
+              translator: asOptionalString(body.translator),
               notes: asOptionalString(body.notes),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
             });
             sendJson(res, 200, { ok: true, ...result });
             return;
@@ -565,9 +698,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
           const result = await publishNewTranslationRest({
             guildId: targetGuildId,
             steamInput: steamRaw,
+            gameName: asOptionalString(body.gameName),
+            coverImageUrl: asOptionalString(body.coverImageUrl),
             buildId: asOptionalString(body.buildId),
             version: asOptionalString(body.version),
+            translator: asOptionalString(body.translator),
             notes: asOptionalString(body.notes),
+            webUrl: asOptionalString(body.webUrl),
+            pingEveryone: asOptionalBoolean(body.pingEveryone),
           });
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {

@@ -14,11 +14,17 @@ import {
 } from './auth.js';
 import {
   extractSteamInputsFromText,
+  publishMaintenanceNotice,
   publishNewTranslation,
   publishTranslationProgress,
   publishUpdateTranslation,
   UpdateGameItemInput,
 } from '../services/publisher.js';
+import {
+  buildHybridSystemSnapshot,
+  renderLivePreviewFromBody,
+} from './studioHelpers.js';
+import { fetchSteamGameInfo } from '../services/steam.js';
 import {
   isCardWorkerActive,
   renderMaintenanceCard,
@@ -31,6 +37,7 @@ import {
   getGuildSettings,
   getPublisherTargetGuildIds,
   GuildSettings,
+  reloadSettingsFromR2,
   updateGuildSettings,
 } from '../services/settingsStore.js';
 import { renderDashboardHtml } from '../web/dashboardHtml.js';
@@ -407,6 +414,49 @@ export function startPublisherApiServer(
       return;
     }
 
+    // 2c. Live Card Studio & Steam Lookup cho trang Web Quản Trị
+    if (method === 'POST' && url.pathname === '/api/preview/render') {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { ok: false, error: 'Phiên đăng nhập đã hết hạn.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const rendered = await renderLivePreviewFromBody(body);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'no-store',
+          'X-Resolved-Name': encodeURIComponent(rendered.resolvedName),
+          'X-Steam-AppId': encodeURIComponent(rendered.steamAppId),
+          'Content-Length': rendered.png.length,
+        });
+        res.end(rendered.png);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Lỗi vẽ ảnh xem trước';
+        sendJson(res, 400, { ok: false, error: msg });
+      }
+      return;
+    }
+
+    if (method === 'GET' && url.pathname === '/api/steam/lookup') {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { ok: false, error: 'Phiên đăng nhập đã hết hạn.' });
+        return;
+      }
+      try {
+        const q = url.searchParams.get('q')?.trim() || '';
+        if (!q) throw new Error('Vui lòng nhập link Steam hoặc mã App ID.');
+        const info = await fetchSteamGameInfo(q);
+        sendJson(res, 200, { ok: true, ...info });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Không tra cứu được Steam';
+        sendJson(res, 400, { ok: false, error: msg });
+      }
+      return;
+    }
+
     // 3. Luồng Đăng nhập & Mời Bot qua Discord OAuth2 (hỗ trợ cả Requires OAuth2 Code Grant)
     if (method === 'GET' && url.pathname === '/auth/discord') {
       handleDiscordLoginRedirect(req, res);
@@ -519,8 +569,28 @@ export function startPublisherApiServer(
       return;
     }
 
+    if (url.pathname === '/api/dashboard/system' && method === 'GET') {
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { ok: false, error: 'Phiên đăng nhập đã hết hạn.' });
+        return;
+      }
+      if (url.searchParams.get('sync') === '1') {
+        await reloadSettingsFromR2(0);
+      }
+      const snapshot = await buildHybridSystemSnapshot({
+        runtime: 'render-ws',
+        botReady: Boolean(client?.isReady()),
+        botTag: client?.user?.tag ?? null,
+        publishQueuePending: publishJobQueue.length,
+        publishQueueStatus: lastQueueStatus,
+      });
+      sendJson(res, 200, snapshot);
+      return;
+    }
+
     const guildMatch = url.pathname.match(
-      /^\/api\/dashboard\/guilds\/(\d{15,22})(?:\/(publish))?$/,
+      /^\/api\/dashboard\/guilds\/(\d{15,22})(?:\/(publish|progress)(?:\/([^/]+))?)?$/,
     );
     if (guildMatch) {
       const session = getSessionFromRequest(req);
@@ -531,6 +601,7 @@ export function startPublisherApiServer(
 
       const targetGuildId = guildMatch[1];
       const subAction = guildMatch[2];
+      const subParam = guildMatch[3] ? decodeURIComponent(guildMatch[3]) : undefined;
 
       if (!userCanManageGuild(session, client, targetGuildId)) {
         sendJson(res, 403, {
@@ -581,6 +652,9 @@ export function startPublisherApiServer(
           }));
 
         const settings = getGuildSettings(targetGuildId);
+        const progressCards = Object.values(settings.progressCards || {}).sort((a, b) =>
+          (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+        );
 
         sendJson(res, 200, {
           ok: true,
@@ -592,6 +666,7 @@ export function startPublisherApiServer(
           channels,
           roles,
           settings,
+          progressCards,
           isDefaultPublisher: settings.receiveFromPublisher,
           incidents: getGuildIncidents(targetGuildId),
         });
@@ -625,6 +700,58 @@ export function startPublisherApiServer(
         return;
       }
 
+      if (subAction === 'progress' && !subParam && method === 'POST') {
+        try {
+          const body = await readJsonBody(req);
+          const rawPct = Number(body.progress ?? 50);
+          const result = await publishTranslationProgress(client, {
+            guildId: targetGuildId,
+            gameId: asOptionalString(body.gameId) || asOptionalString(body.key),
+            steamInput: asOptionalString(body.steamInput) || asOptionalString(body.steam),
+            gameName: asOptionalString(body.gameName),
+            coverImageUrl: asOptionalString(body.coverImageUrl),
+            progress: Number.isNaN(rawPct) ? 50 : rawPct,
+            expectedRelease: asOptionalString(body.expectedRelease),
+            translator: asOptionalString(body.translator),
+            notes: asOptionalString(body.notes),
+            pingEveryone: asOptionalBoolean(body.pingEveryone),
+          });
+          const refreshed = getGuildSettings(targetGuildId);
+          const progressCards = Object.values(refreshed.progressCards || {}).sort((a, b) =>
+            (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+          );
+          sendJson(res, 200, { ok: true, ...result, progressCards });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi cập nhật thẻ tiến độ';
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+        return;
+      }
+
+      if (subAction === 'progress' && subParam && method === 'DELETE') {
+        try {
+          const settings = getGuildSettings(targetGuildId);
+          const existing = settings.progressCards?.[subParam];
+          const result = await publishTranslationProgress(client, {
+            guildId: targetGuildId,
+            gameId: subParam,
+            steamInput: existing?.steamAppId,
+            gameName: existing?.gameName,
+            progress: 0,
+            action: 'remove',
+          });
+          const refreshed = getGuildSettings(targetGuildId);
+          const progressCards = Object.values(refreshed.progressCards || {}).sort((a, b) =>
+            (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+          );
+          sendJson(res, 200, { ok: true, ...result, progressCards });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Lỗi xóa thẻ tiến độ';
+          sendJson(res, 400, { ok: false, error: msg });
+        }
+        return;
+      }
+
       // POST /api/dashboard/guilds/:guildId/publish -> Đăng thủ công trực tiếp từ Web Dashboard
       if (subAction === 'publish' && method === 'POST') {
         try {
@@ -633,10 +760,17 @@ export function startPublisherApiServer(
           const steamRaw = asOptionalString(body.steam) || '';
 
           if (pubType === 'update') {
-            const games = extractSteamInputsFromText(steamRaw);
+            const games = extractSteamInputsFromText(steamRaw).map((item, idx) => ({
+              ...item,
+              buildId: idx === 0 ? asOptionalString(body.buildId) : undefined,
+              version: idx === 0 ? asOptionalString(body.version) : undefined,
+              releaseNotes: idx === 0 ? asOptionalString(body.notes) : undefined,
+            }));
             const result = await publishUpdateTranslation(client, {
               guildId: targetGuildId,
               games,
+              translator: asOptionalString(body.translator),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
             });
             sendJson(res, 200, { ok: true, ...result });
             return;
@@ -648,9 +782,26 @@ export function startPublisherApiServer(
               guildId: targetGuildId,
               steamInput: steamRaw,
               gameName: asOptionalString(body.gameName),
+              coverImageUrl: asOptionalString(body.coverImageUrl),
               progress: Number.isNaN(rawPct) ? 50 : rawPct,
               expectedRelease: asOptionalString(body.expectedRelease),
+              translator: asOptionalString(body.translator),
               notes: asOptionalString(body.notes),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
+            });
+            sendJson(res, 200, { ok: true, ...result });
+            return;
+          }
+
+          if (pubType === 'maintenance') {
+            const result = await publishMaintenanceNotice(client, {
+              guildId: targetGuildId,
+              title: asOptionalString(body.title),
+              subtitle: asOptionalString(body.subtitle),
+              description: asOptionalString(body.description),
+              startTime: asOptionalString(body.startTime),
+              endTime: asOptionalString(body.endTime),
+              pingEveryone: asOptionalBoolean(body.pingEveryone),
             });
             sendJson(res, 200, { ok: true, ...result });
             return;
@@ -659,9 +810,14 @@ export function startPublisherApiServer(
           const result = await publishNewTranslation(client, {
             guildId: targetGuildId,
             steamInput: steamRaw,
+            gameName: asOptionalString(body.gameName),
+            coverImageUrl: asOptionalString(body.coverImageUrl),
             buildId: asOptionalString(body.buildId),
             version: asOptionalString(body.version),
+            translator: asOptionalString(body.translator),
             notes: asOptionalString(body.notes),
+            webUrl: asOptionalString(body.webUrl),
+            pingEveryone: asOptionalBoolean(body.pingEveryone),
           });
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
